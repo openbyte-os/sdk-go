@@ -1,0 +1,77 @@
+package apidef
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"time"
+)
+
+// Parse decodes and validates a Document.
+func Parse(raw []byte) (*Document, error) {
+	doc := &Document{}
+	if err := json.Unmarshal(raw, doc); err != nil {
+		return nil, fmt.Errorf("api definition: %w", err)
+	}
+	if err := doc.Validate(); err != nil {
+		return nil, fmt.Errorf("api definition: %w", err)
+	}
+	return doc, nil
+}
+
+// Served is what an app returns from app.PathAPI.
+type Served struct {
+	// Built is the day the app was built. The platform holds a monthly release
+	// until it sees a build made after that release's cut-off.
+	Built Date `json:"built"`
+	*Document
+}
+
+// FileQuery is the query parameter that asks Handler for a WASM transformer
+// by its SHA-256, in place of the definition.
+const FileQuery = "file"
+
+// Handler serves a definition for the platform to pull. Mount it at
+// app.PathAPI. built is the app's build time, and files are the WASM
+// transformers the definition names.
+func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error) {
+	doc, err := Parse(raw)
+	if err != nil {
+		return nil, err
+	}
+	transformers := map[string][]byte{}
+	for _, file := range files {
+		sum := sha256.Sum256(file)
+		transformers[hex.EncodeToString(sum[:])] = file
+	}
+	for _, name := range doc.WasmFiles() {
+		if transformers[name] == nil {
+			return nil, fmt.Errorf("api definition: WASM transformer %s is named and not provided", name)
+		}
+	}
+	body, err := json.Marshal(Served{Built: DateOf(built), Document: doc})
+	if err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		if name := r.URL.Query().Get(FileQuery); name != "" {
+			file, ok := transformers[name]
+			if !ok {
+				http.NotFound(w, r)
+				return
+			}
+			w.Header().Set("Content-Type", "application/wasm")
+			_, _ = w.Write(file)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write(body)
+	}), nil
+}

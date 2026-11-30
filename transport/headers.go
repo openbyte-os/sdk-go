@@ -12,6 +12,10 @@ const RequestSignature = "x-kx-signature"
 // RequestTraceID Kubex request Trace ID
 const RequestTraceID = "x-kx-trace-id"
 
+// RequestSandbox is "1" on a call to a published API made with a sandbox
+// credential. The app decides what a sandbox call does.
+const RequestSandbox = "x-kx-sandbox"
+
 // RequestUserIP User IP
 const RequestUserIP = "x-kx-user-ip"
 

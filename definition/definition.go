@@ -4,7 +4,9 @@ package definition
 import (
 	"encoding/json"
 	"fmt"
+	"time"
 
+	"github.com/openbyte-os/sdk-go/apidef"
 	"github.com/openbyte-os/sdk-go/app"
 )
 
@@ -18,6 +20,8 @@ type Builder struct {
 	help        *app.HelpArticlesResponse
 	version     *app.Version
 	versionFile *versionFile
+	api         []byte
+	apiBuilt    time.Time
 	endpoints   map[string]endpoint
 }
 
@@ -54,6 +58,14 @@ func (b *Builder) WithBlueprints(blueprints ...app.BlueprintDefinition) *Builder
 	}
 	b.blueprints.Blueprints = append(b.blueprints.Blueprints, blueprints...)
 	b.Definition.ProvideBlueprints = true
+	return b
+}
+
+// WithAPI sets the app's public API definition, which the platform pulls from
+// app.PathAPI. raw is the definition file written by `apidef stamp`; built is
+// the app's build time. Build fails when raw is not a valid definition.
+func (b *Builder) WithAPI(raw []byte, built time.Time) *Builder {
+	b.api, b.apiBuilt = raw, built
 	return b
 }
 
@@ -105,6 +117,15 @@ func (b *Builder) Build() (*Handler, error) {
 	}
 	if b.blueprints != nil {
 		if err := add(app.PathBlueprints, b.blueprints); err != nil {
+			return nil, err
+		}
+	}
+	if b.api != nil {
+		doc, err := apidef.Parse(b.api)
+		if err != nil {
+			return nil, fmt.Errorf("definition: %w", err)
+		}
+		if err := add(app.PathAPI, apidef.Served{Built: apidef.DateOf(b.apiBuilt), Document: doc}); err != nil {
 			return nil, err
 		}
 	}

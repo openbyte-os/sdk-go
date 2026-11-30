@@ -1,0 +1,422 @@
+package apidef
+
+import (
+	"errors"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+)
+
+var (
+	camelCase   = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*$`)
+	modelName   = regexp.MustCompile(`^[A-Z][a-zA-Z0-9]*$`)
+	headerName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
+	errorCode   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
+	placeholder = regexp.MustCompile(`\{([^/{}]+)\}`)
+	sha256Hex   = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
+
+var methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+
+// Query parameters the platform adds to a paginated operation.
+const (
+	ParamLimit  = "limit"
+	ParamCursor = "cursor"
+)
+
+var types = []string{
+	TypeString, TypeInteger, TypeNumber, TypeBoolean, TypeBinary, TypeEnum, TypeObject, TypeArray, TypeMap, TypeRef, TypeOneOf,
+	TypeID, TypeTimestamp, TypeDate, TypeMoney, TypeCurrency, TypeCountry, TypeLanguage, TypeDuration, TypeMetadata,
+}
+
+// reservedHeader reports whether the platform owns a request header.
+func reservedHeader(name string) bool {
+	name = strings.ToLower(name)
+	return name == "authorization" || name == "idempotency-key" || name == "content-type" || name == "host" ||
+		strings.HasPrefix(name, "ob-") || strings.HasPrefix(name, "rubix-") || strings.HasPrefix(name, "x-kx-")
+}
+
+// IsWrite reports whether a method changes state, which is what gives an
+// operation Idempotency-Key handling.
+func IsWrite(method string) bool { return method != http.MethodGet }
+
+// Validate reports everything wrong with the Document, joined into one error.
+func (d *Document) Validate() error {
+	var errs []error
+	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
+	if d.Format != Format {
+		fail("format must be %q", Format)
+	}
+	for _, name := range keys(d.App, nil) {
+		for _, problem := range d.App[name].appProblems() {
+			fail("app %s: %s", name, problem)
+		}
+	}
+	routes := map[string]string{}
+	for _, id := range d.OperationIDs() {
+		if !camelCase.MatchString(id) {
+			fail("%s: operation IDs are camelCase", id)
+		}
+		op := d.Operations[id]
+		if op == nil || len(op.Revisions) == 0 && op.Draft == nil {
+			fail("%s: needs at least one revision", id)
+			continue
+		}
+		// A draft is checked when it is made live, so unfinished work can be saved.
+		if len(op.Revisions) == 0 {
+			continue
+		}
+		var previous Date
+		for _, rev := range op.Revisions {
+			at := fmt.Sprintf("%s@%s", id, rev.Since)
+			if !rev.Since.Valid() {
+				fail("%s: since must be a YYYY-MM-DD date", at)
+			} else if rev.Since <= previous {
+				fail("%s: revisions must be in date order, one per day", at)
+			}
+			previous = rev.Since
+			if rev.Removed {
+				continue
+			}
+			for _, problem := range rev.problems() {
+				fail("%s: %s", at, problem)
+			}
+			if convert := rev.Mapping; convert != nil && convert.ConvertTo != "" {
+				if !slices.ContainsFunc(op.Revisions, func(later *Revision) bool {
+					return later.Since == convert.ConvertTo && later.Since > rev.Since && !later.Removed
+				}) {
+					fail("%s: mapping converts to %s, which is not a later revision", at, convert.ConvertTo)
+				}
+			}
+		}
+		if latest := op.Latest(); !latest.Removed {
+			route := latest.Method + " " + placeholder.ReplaceAllString(latest.Path, "{}")
+			if other, taken := routes[route]; taken {
+				fail("%s: %s %s is already served by %s", id, latest.Method, latest.Path, other)
+			}
+			routes[route] = id
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// Validate reports everything wrong with one revision.
+func (r *Revision) Validate() error {
+	var errs []error
+	for _, problem := range r.problems() {
+		errs = append(errs, errors.New(problem))
+	}
+	return errors.Join(errs...)
+}
+
+func (r *Revision) problems() []string {
+	var out []string
+	fail := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+	c := &r.Contract
+
+	if !slices.Contains(methods, c.Method) {
+		fail("method must be one of %s", strings.Join(methods, ", "))
+	}
+	if l := r.RateLimit; l != nil && (l.Requests < 1 || l.Period() == 0) {
+		fail("rateLimit needs at least 1 request per second, minute or hour")
+	}
+	segments := strings.Split(c.Path, "/")
+	if !strings.HasPrefix(c.Path, "/") || strings.ContainsAny(c.Path, "?#\\% \t\r\n") || slices.Contains(segments, "..") || slices.Contains(segments, ".") ||
+		strings.ContainsAny(placeholder.ReplaceAllString(c.Path, "x"), "{}") {
+		fail("path %q must be an absolute path with {name} placeholders", c.Path)
+	}
+
+	for name := range c.Models {
+		if !modelName.MatchString(name) {
+			fail("model %s: model names are PascalCase", name)
+		}
+	}
+	for name, model := range c.Models {
+		c.checkSchema("model "+name, model, fail)
+	}
+
+	inPath := map[string]bool{}
+	seen := map[string]bool{}
+	for _, p := range c.Params {
+		key := p.In + "." + p.Name
+		if seen[strings.ToLower(key)] {
+			fail("%s: declared twice", key)
+		}
+		seen[strings.ToLower(key)] = true
+		switch p.In {
+		case InQuery:
+			if !camelCase.MatchString(p.Name) {
+				fail("%s: names are camelCase", key)
+			}
+			if c.Paginated && (p.Name == ParamLimit || p.Name == ParamCursor) {
+				fail("%s: provided by the platform on a paginated operation", key)
+			}
+		case InPath:
+			if !camelCase.MatchString(p.Name) {
+				fail("%s: names are camelCase", key)
+			}
+			if !p.Required {
+				fail("%s: path parameters are required", key)
+			}
+			inPath[p.Name] = true
+		case InHeader:
+			if !headerName.MatchString(p.Name) || reservedHeader(p.Name) {
+				fail("%s: not a header an operation can declare", key)
+			}
+		default:
+			fail("%s: in must be query, path or header", key)
+		}
+		c.checkSchema(key, &p.Schema, fail)
+	}
+	for _, match := range placeholder.FindAllStringSubmatch(c.Path, -1) {
+		if !inPath[match[1]] {
+			fail("path placeholder {%s} needs a path parameter", match[1])
+		}
+		delete(inPath, match[1])
+	}
+	for name := range inPath {
+		fail("path.%s: not a placeholder in %s", name, c.Path)
+	}
+
+	if c.Body != nil {
+		if c.Method == http.MethodGet {
+			fail("body: a GET operation has no body")
+		}
+		c.checkSchema("body", &c.Body.Schema, fail)
+	}
+
+	success := false
+	for status, response := range c.Responses {
+		code, err := strconv.Atoi(status)
+		if err != nil || code < 200 || code > 399 || response == nil {
+			fail("response.%s: declare 2xx and 3xx responses here, and failures under errors", status)
+			continue
+		}
+		success = success || code < 300
+		if response.Schema != nil {
+			c.checkSchema("response."+status, response.Schema, fail)
+		}
+	}
+	if !success {
+		fail("responses: at least one 2xx response is required")
+	}
+	if c.Paginated {
+		list := c.Responses["200"]
+		if c.Method != http.MethodGet || list == nil || list.Schema == nil || list.Schema.Type != TypeArray {
+			fail("paginated: needs a GET whose 200 response is the array of items")
+		}
+	}
+
+	codes := map[string]bool{}
+	for _, e := range c.Errors {
+		if !errorCode.MatchString(e.Code) || codes[e.Code] {
+			fail("error.%s: codes are unique snake_case words", e.Code)
+		}
+		codes[e.Code] = true
+		if e.Status < 400 || e.Status > 499 {
+			fail("error.%s: status must be 4xx", e.Code)
+		}
+	}
+
+	if m := r.Mapping; m != nil {
+		names := map[string]bool{}
+		for _, call := range m.Calls {
+			if !camelCase.MatchString(call.Name) || names[call.Name] || call.Name == "context" {
+				fail("mapping call %q: names are unique and camelCase", call.Name)
+			}
+			names[call.Name] = true
+			if !slices.Contains(append(methods, http.MethodHead), call.Method) || !strings.HasPrefix(call.Path, "/") {
+				fail("mapping call %q: needs a method and an app-relative path", call.Name)
+			}
+			checkRules("mapping call "+call.Name, call.Send, fail)
+		}
+		checkRules("mapping request", m.Request, fail)
+		for status, rules := range m.Response {
+			if c.Responses[status] == nil {
+				fail("mapping response %s: not a declared response", status)
+			}
+			checkRules("mapping response "+status, rules, fail)
+		}
+		for _, rule := range m.Errors {
+			if !codes[rule.Code] {
+				fail("mapping error %d: %q is not a declared error code", rule.Status, rule.Code)
+			}
+			if rule.Call != "" && !names[rule.Call] {
+				fail("mapping error %d: unknown call %q", rule.Status, rule.Call)
+			}
+		}
+		if m.ConvertTo != "" && len(m.Calls) > 0 {
+			fail("mapping: a revision either converts to a later one or makes its own calls")
+		}
+		if m.Hooks != "" && (!sha256Hex.MatchString(m.Hooks) || m.Wasm != "") {
+			fail("mapping hooks: name one file by its SHA-256, on a mapping that is not a WASM transformer itself")
+		}
+		if m.Wasm != "" {
+			if !sha256Hex.MatchString(m.Wasm) {
+				fail("mapping wasm: name the file by its SHA-256 in lowercase hex")
+			}
+			if m.ConvertTo != "" || len(m.Calls)+len(m.Request)+len(m.Response)+len(m.Errors) > 0 {
+				fail("mapping: a revision served by a WASM file has no rules of its own")
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
+func checkRules(where string, rules []*Rule, fail func(string, ...any)) {
+	seen := map[string]bool{}
+	for _, rule := range rules {
+		switch {
+		case rule.To == "":
+			fail("%s: a rule needs a destination", where)
+		case seen[rule.To]:
+			fail("%s: %s is written twice", where, rule.To)
+		case (rule.From == "") == (len(rule.Value) == 0):
+			fail("%s: %s needs either a source or a constant value", where, rule.To)
+		}
+		seen[rule.To] = true
+	}
+}
+
+func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)) {
+	if !slices.Contains(types, s.Type) {
+		fail("%s: unknown type %q", path, s.Type)
+		return
+	}
+	if s.Format != "" && (Formats[s.Format] == "" || s.Type != TypeString) {
+		fail("%s: format %q is not one of the formats of a string", path, s.Format)
+	}
+	switch s.Type {
+	case TypeRef:
+		if c.Models[s.Ref] == nil {
+			fail("%s: unknown model %q", path, s.Ref)
+		}
+	case TypeEnum:
+		values := map[string]bool{}
+		for _, v := range s.Enum {
+			if v.Value == "" || values[v.Value] {
+				fail("%s: enum values are unique and not empty", path)
+			}
+			values[v.Value] = true
+		}
+		if len(values) == 0 {
+			fail("%s: an enum needs at least one value", path)
+		}
+	case TypeObject:
+		names := map[string]bool{}
+		for _, f := range s.Fields {
+			if !camelCase.MatchString(f.Name) {
+				fail("%s.%s: names are camelCase", path, f.Name)
+			}
+			if names[f.Name] {
+				fail("%s.%s: declared twice", path, f.Name)
+			}
+			names[f.Name] = true
+			c.checkSchema(path+"."+f.Name, &f.Schema, fail)
+		}
+		if s.Keyed != "" {
+			key := s.Field(s.Keyed)
+			if key == nil || key.Type != TypeEnum || !key.Required {
+				fail("%s: keyed field %q must be a required enum", path, s.Keyed)
+				break
+			}
+			for _, v := range key.Enum {
+				if variant := s.Field(v.Value); variant == nil || variant.Required {
+					fail("%s: needs an optional field %q for that %s", path, v.Value, s.Keyed)
+				}
+			}
+		}
+	case TypeArray, TypeMap:
+		if s.Items == nil {
+			fail("%s: needs items", path)
+			break
+		}
+		suffix := "[]"
+		if s.Type == TypeMap {
+			suffix = "{}"
+		}
+		c.checkSchema(path+suffix, s.Items, fail)
+	case TypeOneOf:
+		if s.Discriminator == "" || len(s.Variants) == 0 {
+			fail("%s: oneOf needs a discriminator and variants", path)
+		}
+		for name, variant := range s.Variants {
+			sub := path + "<" + name + ">"
+			if object := resolve(variant, c.Models); object == nil || object.Type != TypeObject || object.Field(s.Discriminator) == nil {
+				fail("%s: each variant is an object with the %q field", sub, s.Discriminator)
+			}
+			c.checkSchema(sub, variant, fail)
+		}
+	}
+}
+
+// MissingSources lists the required fields of each mapped response that no
+// rule writes. A revision is ready to serve when the list is empty.
+func (r *Revision) MissingSources() []string {
+	var out []string
+	if r.Mapping != nil && r.Mapping.Wasm != "" {
+		return nil
+	}
+	for _, status := range keys(r.Responses, nil) {
+		response := r.Responses[status]
+		if response.Schema == nil {
+			continue
+		}
+		var rules []*Rule
+		if r.Mapping != nil {
+			rules = r.Mapping.Response[status]
+		}
+		written := func(path string) bool {
+			return slices.ContainsFunc(rules, func(rule *Rule) bool {
+				return rule.To == path || strings.HasPrefix(path, rule.To+".") || strings.HasPrefix(path, rule.To+"[]") || strings.HasPrefix(path, rule.To+"{}")
+			})
+		}
+		var visit func(path string, s *Schema, depth int)
+		visit = func(path string, s *Schema, depth int) {
+			if written(path) {
+				return
+			}
+			s = resolve(s, r.Models)
+			if s == nil || depth > 16 {
+				return
+			}
+			switch {
+			case s.Type == TypeObject && len(s.Fields) > 0:
+				for _, f := range s.Fields {
+					if f.Required {
+						visit(path+"."+f.Name, &f.Schema, depth+1)
+					}
+				}
+			case s.Type == TypeArray && s.Items != nil && resolve(s.Items, r.Models) != nil && resolve(s.Items, r.Models).Type == TypeObject:
+				visit(path+"[]", s.Items, depth+1)
+			default:
+				out = append(out, "response."+status+" "+path)
+			}
+		}
+		visit("body", response.Schema, 0)
+	}
+	return out
+}
+
+// appProblems lists what is wrong with an endpoint of the app's own API. The
+// app names its fields as it likes; the public API is held to the platform's
+// conventions instead.
+func (c *Contract) appProblems() []string {
+	var out []string
+	if !slices.Contains(append(methods, http.MethodHead), c.Method) {
+		out = append(out, "method must be one of "+strings.Join(methods, ", "))
+	}
+	if !strings.HasPrefix(c.Path, "/") || strings.ContainsAny(c.Path, "?#\\ ") {
+		out = append(out, "path must be an absolute path")
+	}
+	for _, p := range c.Params {
+		if p.In != InQuery && p.In != InPath && p.In != InHeader {
+			out = append(out, p.Name+": in must be query, path or header")
+		}
+	}
+	return out
+}
