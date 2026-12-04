@@ -23,9 +23,8 @@ func CheckMigration(older, next *Revision, step *Migration) []string {
 	}
 	pairs := statusPairs(older, next)
 	for _, pair := range pairs {
-		received, status := pair[0], pair[1]
-		where := fmt.Sprintf("%s %s (from %s)", sideResponse, status, received)
-		checkShapes(where, responseShape(next, next.Responses[received]), responseShape(older, older.Responses[status]), step.DowngradeResponse.For(status), fail)
+		where := fmt.Sprintf("%s %s (from %s)", sideResponse, pair.returned, pair.received)
+		checkShapes(where, responseShape(next, next.Responses[pair.received]), responseShape(older, older.Responses[pair.returned]), step.DowngradeResponse.For(pair.returned), fail)
 	}
 	out = append(out, completeness(older, next, step, pairs)...)
 	for _, code := range slices.Sorted(maps.Keys(step.Errors)) {
@@ -39,14 +38,16 @@ func CheckMigration(older, next *Revision, step *Migration) []string {
 	return out
 }
 
-// statusPairs pairs each success status of next with the older status it
-// is returned as, as Execute maps it: that status picks the ops.
-func statusPairs(older, next *Revision) [][2]string {
-	var out [][2]string
+// statusPair is a success status of the next shape and the older status it
+// is returned as, as Execute maps it: the returned status picks the ops.
+type statusPair struct{ received, returned string }
+
+func statusPairs(older, next *Revision) []statusPair {
+	var out []statusPair
 	for _, received := range successStatuses(next) {
 		code, _ := strconv.Atoi(received)
-		if status := strconv.Itoa(older.statusFor(code)); older.Responses[status] != nil {
-			out = append(out, [2]string{received, status})
+		if returned := strconv.Itoa(older.statusFor(code)); older.Responses[returned] != nil {
+			out = append(out, statusPair{received, returned})
 		}
 	}
 	return out

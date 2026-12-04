@@ -345,7 +345,8 @@ type opRun struct{ copied int }
 
 // spend counts the values of v, failing once the budget is spent.
 func (r *opRun) spend(v any) error {
-	if r.copied += countValues(v, maxCopiedValues-r.copied); r.copied > maxCopiedValues {
+	r.copied += countValues(v, maxCopiedValues-r.copied)
+	if r.copied > maxCopiedValues {
 		return fmt.Errorf("copies or writes more than %d values", maxCopiedValues)
 	}
 	return nil

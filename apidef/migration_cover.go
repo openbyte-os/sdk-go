@@ -8,41 +8,38 @@ import (
 
 // coverage follows, op by op, which values of a shape a step's output holds:
 // each leaf path, as contractLeaves writes it, with its schema.
-type coverage map[string]held
+type coverage struct {
+	leaves map[string]held
+	// written are the paths set or default wrote, each a value that fits
+	// everything the target declares beneath it.
+	written []string
+	// blocked are the paths an op writes beneath a value that is not an
+	// object, which fails at run time.
+	blocked []string
+}
 
 type held struct {
 	schema *Schema
 	// sure is set when the value is always there: required where it came
 	// from, or written by set or default.
 	sure bool
-	// whole marks a value set or default wrote, which fits everything the
-	// target declares beneath it.
-	whole bool
 }
 
-// requestCoverage is what an older request holds: its params and body.
-func requestCoverage(rev *Revision) coverage {
-	c := coverage{}
-	for _, p := range rev.Params {
-		c[paramLeaf(p)] = held{schema: resolve(&p.Schema, rev.Models), sure: p.Required}
-	}
-	if rev.Body != nil {
-		for _, l := range contractLeaves("body", &rev.Body.Schema, rev.Models, rev.Body.Required, 0) {
-			c[l.path] = held{schema: l.schema, sure: l.required}
-		}
+// coverageOf is what a shape with leaves holds before any op runs.
+func coverageOf(leaves []leaf) *coverage {
+	c := &coverage{leaves: map[string]held{}}
+	for _, l := range leaves {
+		c.leaves[l.path] = held{schema: l.schema, sure: l.required}
 	}
 	return c
 }
 
-// responseCoverage is what a next response holds: its body.
-func responseCoverage(rev *Revision, response *Response) coverage {
-	c := coverage{}
-	if response.Schema != nil {
-		for _, l := range contractLeaves("body", response.Schema, rev.Models, true, 0) {
-			c[l.path] = held{schema: l.schema, sure: l.required}
-		}
+// responseLeaves are the values of a response body.
+func responseLeaves(rev *Revision, response *Response) []leaf {
+	if response.Schema == nil {
+		return nil
 	}
-	return c
+	return contractLeaves("body", response.Schema, rev.Models, true, 0)
 }
 
 func paramLeaf(p *Param) string {
@@ -69,30 +66,49 @@ func under(leaf, path string) bool {
 	return leaf == path || strings.HasPrefix(leaf, path+".") || strings.HasPrefix(leaf, path+"[]")
 }
 
-func (c coverage) drop(path string) {
-	maps.DeleteFunc(c, func(leaf string, _ held) bool { return under(leaf, path) })
+func (c *coverage) drop(path string) {
+	maps.DeleteFunc(c.leaves, func(leaf string, _ held) bool { return under(leaf, path) })
+	c.written = slices.DeleteFunc(c.written, func(w string) bool { return under(w, path) })
 }
 
-func (c coverage) move(from, to string, keep bool) {
+// checkBeneath records path when a value held above it is not an object.
+func (c *coverage) checkBeneath(path string) {
+	for i := strings.LastIndexByte(path, '.'); i > 0; i = strings.LastIndexByte(path[:i], '.') {
+		if _, isLeaf := c.leaves[path[:i]]; isLeaf {
+			c.blocked = append(c.blocked, path)
+			return
+		}
+	}
+}
+
+func (c *coverage) move(from, to string, keep bool) {
 	moved := map[string]held{}
-	for leaf, h := range c {
+	for leaf, h := range c.leaves {
 		if under(leaf, from) {
 			moved[to+leaf[len(from):]] = h
 		}
 	}
-	if len(moved) == 0 {
+	var written []string
+	for _, w := range c.written {
+		if under(w, from) {
+			written = append(written, to+w[len(from):])
+		}
+	}
+	if len(moved)+len(written) == 0 {
 		return
 	}
 	if !keep {
 		c.drop(from)
 	}
 	c.drop(to)
-	maps.Copy(c, moved)
+	c.checkBeneath(to)
+	maps.Copy(c.leaves, moved)
+	c.written = append(c.written, written...)
 }
 
 // simulate applies ops to c. target finds the schema a written path has in
 // the shape the step writes to.
-func (c coverage) simulate(base string, ops []*Op, target func(leaf string) *Schema) {
+func (c *coverage) simulate(base string, ops []*Op, target func(leaf string) *Schema) {
 	for _, op := range ops {
 		switch {
 		case op == nil:
@@ -106,7 +122,9 @@ func (c coverage) simulate(base string, ops []*Op, target func(leaf string) *Sch
 				continue
 			}
 			c.drop(leaf)
-			c[leaf] = held{schema: target(leaf), sure: true, whole: true}
+			c.checkBeneath(leaf)
+			c.leaves[leaf] = held{schema: target(leaf), sure: true}
+			c.written = append(c.written, leaf)
 		case op.Remove != "":
 			c.drop(leafPath(base, op.Remove))
 		case op.Each != nil:
@@ -115,8 +133,8 @@ func (c coverage) simulate(base string, ops []*Op, target func(leaf string) *Sch
 	}
 }
 
-func (c coverage) sureAt(path string) bool {
-	for leaf, h := range c {
+func (c *coverage) sureAt(path string) bool {
+	for leaf, h := range c.leaves {
 		if under(leaf, path) && h.sure {
 			return true
 		}
@@ -124,15 +142,18 @@ func (c coverage) sureAt(path string) bool {
 	return false
 }
 
-// missing describes each required leaf of want that c does not always hold
-// with a compatible schema.
-func (c coverage) missing(want []leaf) []string {
+// missing describes each path an op cannot write, and each required leaf
+// of want that c does not always hold with a compatible schema.
+func (c *coverage) missing(want []leaf) []string {
 	var out []string
+	for _, path := range c.blocked {
+		out = append(out, path+" is written beneath a value that is not an object")
+	}
 	for _, l := range want {
 		if !l.required || c.writtenAbove(l.path) {
 			continue
 		}
-		h, ok := c[l.path]
+		h, ok := c.leaves[l.path]
 		switch {
 		case !ok:
 			out = append(out, l.path+" is required and the step neither carries it over nor writes it")
@@ -146,13 +167,8 @@ func (c coverage) missing(want []leaf) []string {
 }
 
 // writtenAbove reports whether set or default wrote path or a value holding it.
-func (c coverage) writtenAbove(path string) bool {
-	for leaf, h := range c {
-		if h.whole && under(path, leaf) {
-			return true
-		}
-	}
-	return false
+func (c *coverage) writtenAbove(path string) bool {
+	return slices.ContainsFunc(c.written, func(w string) bool { return under(path, w) })
 }
 
 // requestLeaves are the values of a request: params, then the body.
@@ -170,9 +186,13 @@ func requestLeaves(rev *Revision) []leaf {
 // leafSchema finds the schema of a leaf path among leaves, or under a field
 // of shape s for a path that is not a leaf.
 func leafSchema(leaves []leaf, s *shape, base string) func(string) *Schema {
+	byPath := map[string]*Schema{}
+	for _, l := range leaves {
+		byPath[l.path] = l.schema
+	}
 	return func(path string) *Schema {
-		if i := slices.IndexFunc(leaves, func(l leaf) bool { return l.path == path }); i >= 0 {
-			return leaves[i].schema
+		if schema, ok := byPath[path]; ok {
+			return schema
 		}
 		rest, ok := strings.CutPrefix(path, base+".")
 		if !ok {
@@ -193,32 +213,42 @@ func bodyBase(schema *Schema, models map[string]*Schema) string {
 // completeness lists what the step leaves out: each value the next request
 // requires after upgradeRequest, and each value an older response requires
 // after downgradeResponse.
-func completeness(older, next *Revision, step *Migration, pairs [][2]string) []string {
-	var out []string
+func completeness(older, next *Revision, step *Migration, pairs []statusPair) []string {
+	out := requestGaps(older, next, step)
+	for _, pair := range pairs {
+		out = append(out, responseGaps(older, next, step, pair)...)
+	}
+	return out
+}
+
+func requestGaps(older, next *Revision, step *Migration) []string {
 	var olderBody *Schema
 	if older.Body != nil {
 		olderBody = &older.Body.Schema
 	}
-	request := requestCoverage(older)
+	request := coverageOf(requestLeaves(older))
 	base := bodyBase(olderBody, older.Models)
 	want := requestLeaves(next)
 	request.simulate(base, step.UpgradeRequest, leafSchema(want, requestShape(next), base))
+	var out []string
 	for _, problem := range request.missing(want) {
 		out = append(out, sideRequest+": "+problem)
 	}
-	for _, pair := range pairs {
-		received, status := pair[0], pair[1]
-		answer, returned := next.Responses[received], older.Responses[status]
-		if returned.Schema == nil {
-			continue
-		}
-		response := responseCoverage(next, answer)
-		base := bodyBase(answer.Schema, next.Models)
-		want := contractLeaves("body", returned.Schema, older.Models, true, 0)
-		response.simulate(base, step.DowngradeResponse.For(status), leafSchema(want, responseShape(older, returned), base))
-		for _, problem := range response.missing(want) {
-			out = append(out, sideResponse+" "+status+" (from "+received+"): "+problem)
-		}
+	return out
+}
+
+func responseGaps(older, next *Revision, step *Migration, pair statusPair) []string {
+	nextResponse, olderResponse := next.Responses[pair.received], older.Responses[pair.returned]
+	if olderResponse.Schema == nil {
+		return nil
+	}
+	response := coverageOf(responseLeaves(next, nextResponse))
+	base := bodyBase(nextResponse.Schema, next.Models)
+	want := responseLeaves(older, olderResponse)
+	response.simulate(base, step.DowngradeResponse.For(pair.returned), leafSchema(want, responseShape(older, olderResponse), base))
+	var out []string
+	for _, problem := range response.missing(want) {
+		out = append(out, sideResponse+" "+pair.returned+" (from "+pair.received+"): "+problem)
 	}
 	return out
 }

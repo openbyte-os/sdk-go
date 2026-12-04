@@ -577,3 +577,22 @@ func TestOneBudgetCoversARequestAndItsResponse(t *testing.T) {
 		t.Fatalf("got %+v", e)
 	}
 }
+
+func TestAWriteBeneathAValueThatIsNotAnObjectIsAProblem(t *testing.T) {
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/notes",
+	  "body": {"required": true, "type": "object", "fields": [{"name": "a", "type": "string", "required": true}]},
+	  "responses": {"204": {}}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "POST", "path": "/notes",
+	  "body": {"required": true, "type": "object", "fields": [{"name": "a", "type": "object", "required": true, "fields": [{"name": "b", "type": "string", "required": true}]}]},
+	  "responses": {"204": {}}}`)
+	for raw, want := range map[string]string{
+		`{"upgradeRequest": [{"set": {"path": "a.b", "value": "x"}}]}`:                                       "body.a.b is written beneath a value that is not an object",
+		`{"upgradeRequest": [{"rename": {"from": "a", "to": "b"}}, {"set": {"path": "a.b", "value": "x"}}]}`: "",
+		`{"upgradeRequest": [{"copy": {"from": "a", "to": "a.b"}}]}`:                                         "body.a.b is written beneath a value that is not an object",
+	} {
+		problems := strings.Join(CheckMigration(older, next, parseStep(t, raw)), "; ")
+		if want == "" && strings.Contains(problems, "not an object") || want != "" && !strings.Contains(problems, want) {
+			t.Errorf("%s: got %q, want %q", raw, problems, want)
+		}
+	}
+}
