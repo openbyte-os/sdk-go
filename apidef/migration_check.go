@@ -152,6 +152,41 @@ func (s *shape) item(path string) *shape {
 	return &shape{models: s.models, body: list.Items}
 }
 
+// origin is where path came from in the input, following the renames and
+// copies before it back.
+func origin(path string, before []*Op) string {
+	for i := len(before) - 1; i >= 0; i-- {
+		if move := before[i].moved(); move != nil {
+			if rest, ok := moveRest(path, move.To); ok {
+				path = move.From + rest
+			}
+		}
+	}
+	return path
+}
+
+// destination is where path ends up in the output, following the renames
+// after it.
+func destination(path string, after []*Op) string {
+	for _, op := range after {
+		if op != nil && op.Rename != nil {
+			if rest, ok := moveRest(path, op.Rename.From); ok {
+				path = op.Rename.To + rest
+			}
+		}
+	}
+	return path
+}
+
+// moveRest is what path holds beneath prefix, when it is at or beneath it.
+func moveRest(path, prefix string) (string, bool) {
+	if path == prefix {
+		return "", true
+	}
+	rest, ok := strings.CutPrefix(path, prefix+".")
+	return "." + rest, ok
+}
+
 // checkShapes checks one op list against the shape it reads from and the one
 // it writes to. A path an earlier op wrote may be read.
 func checkShapes(where string, from, to *shape, ops []*Op, fail func(string, ...any)) {
@@ -192,7 +227,7 @@ func checkShapes(where string, from, to *shape, ops []*Op, fail func(string, ...
 			read(op.Remove)
 		case op.Each != nil:
 			read(op.Each.Path)
-			inner, outer := from.item(op.Each.Path), to.item(op.Each.Path)
+			inner, outer := from.item(origin(op.Each.Path, ops[:i])), to.item(destination(op.Each.Path, ops[i+1:]))
 			if inner == nil || outer == nil {
 				fail("%s: each needs a list at %s in both shapes", at, op.Each.Path)
 				continue

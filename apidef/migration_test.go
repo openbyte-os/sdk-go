@@ -652,3 +652,36 @@ func TestSameComparesTheItemsOfMapsAndLists(t *testing.T) {
 		t.Fatalf("got %q", got)
 	}
 }
+
+func TestARenamedListWhoseItemsChangeIsMigrated(t *testing.T) {
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "GET", "path": "/order",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "items", "type": "array", "required": true, "items": {"type": "object", "fields": [{"name": "qty", "type": "integer", "required": true}]}}]}}},
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/order"}], "response": {"200": [{"to": "body.items", "from": "app.body.items"}]}}}`)
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/order",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "lines", "type": "array", "required": true, "items": {"type": "object", "fields": [{"name": "count", "type": "integer", "required": true}]}}]}}}}`)
+	op := &Operation{Revisions: []*Revision{older, next}}
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(200, `{"items": [{"qty": 2}, {"qty": 3}]}`) }}
+	for order, raw := range map[string]string{
+		"rename first": `{"downgradeResponse": [{"rename": {"from": "items", "to": "lines"}}, {"each": {"path": "lines", "ops": [{"rename": {"from": "qty", "to": "count"}}]}}]}`,
+		"each first":   `{"downgradeResponse": [{"each": {"path": "items", "ops": [{"rename": {"from": "qty", "to": "count"}}]}}, {"rename": {"from": "items", "to": "lines"}}]}`,
+	} {
+		t.Run(order, func(t *testing.T) {
+			step := parseStep(t, raw)
+			if problems := CheckMigration(older, next, step); len(problems) != 0 {
+				t.Fatal(problems)
+			}
+			older.Mapping = &Mapping{ConvertTo: next.Since, Migrate: step}
+			res, err := Execute(context.Background(), op, older, &Request{}, backend, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(res.Body) != `{"lines":[{"count":2},{"count":3}]}` {
+				t.Fatalf("got %s", res.Body)
+			}
+		})
+	}
+	unchanged := parseStep(t, `{"downgradeResponse": [{"rename": {"from": "items", "to": "lines"}}]}`)
+	if got := strings.Join(CheckMigration(older, next, unchanged), "; "); !strings.Contains(got, "body.lines[].count is required") {
+		t.Fatalf("items left as they are: %q", got)
+	}
+}

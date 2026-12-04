@@ -298,6 +298,17 @@ func (op *Op) kindCount() int {
 	return n
 }
 
+// moved is the move a rename or copy makes, or nil.
+func (op *Op) moved() *Move {
+	switch {
+	case op == nil:
+		return nil
+	case op.Rename != nil:
+		return op.Rename
+	}
+	return op.Copy
+}
+
 func (op *Op) write() *Write {
 	if op.Set != nil {
 		return op.Set
