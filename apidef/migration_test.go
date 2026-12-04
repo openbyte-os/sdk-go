@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 func parseStep(t *testing.T, raw string) *Migration {
@@ -604,5 +605,50 @@ func TestASetObjectCoversTheFieldsBeneathIt(t *testing.T) {
 	  "responses": {"204": {}}}`)
 	if problems := CheckMigration(older, next, parseStep(t, `{"upgradeRequest": [{"set": {"path": "a", "value": {"b": "x"}}}]}`)); len(problems) != 0 {
 		t.Fatal(problems)
+	}
+}
+
+func TestAModelThatRefersToItselfIsRefusedQuickly(t *testing.T) {
+	tree := `{"200": {"schema": {"type": "ref", "ref": "Node"}}}`
+	models := `{"Node": {"type": "object", "fields": [
+	  {"name": "left", "type": "ref", "ref": "Node", "required": true},
+	  {"name": "right", "type": "ref", "ref": "Node", "required": true},
+	  {"name": "id", "type": "string", "required": true}]}}`
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "GET", "path": "/tree", "responses": `+tree+`, "models": `+models+`,
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/tree"}], "response": {"200": [{"to": "body", "from": "app.body"}]}}}`)
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/tree", "responses": `+tree+`, "models": `+models+`}`)
+	done := make(chan []string, 1)
+	go func() { done <- CheckMigration(older, next, &Migration{}) }()
+	select {
+	case problems := <-done:
+		if got := strings.Join(problems, "; "); !strings.Contains(got, "downgradeResponse 200 (from 200): the contract has more than 10000 values to compare") {
+			t.Fatalf("got %q", got)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("checking a self-referring model did not finish")
+	}
+	if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), "response 200: the contract has more than 10000 values") {
+		t.Fatalf("got %v", unresolved)
+	}
+}
+
+func TestSameComparesTheItemsOfMapsAndLists(t *testing.T) {
+	ints := &Schema{Type: TypeMap, Items: &Schema{Type: TypeInteger}}
+	texts := &Schema{Type: TypeMap, Items: &Schema{Type: TypeRef, Ref: "Text"}}
+	models := map[string]*Schema{"Text": {Type: TypeString}}
+	if same(ints, nil, texts, models) || !same(texts, models, &Schema{Type: TypeMap, Items: &Schema{Type: TypeString}}, nil) {
+		t.Fatal("map items are not compared")
+	}
+	if same(&Schema{Type: TypeArray, Items: &Schema{Type: TypeInteger}}, nil, &Schema{Type: TypeArray, Items: &Schema{Type: TypeString}}, nil) {
+		t.Fatal("list items are not compared")
+	}
+
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/tags",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "counts", "type": "map", "required": true, "items": {"type": "string"}}]}}}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "GET", "path": "/tags",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "counts", "type": "map", "required": true, "items": {"type": "integer"}}]}}},
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/tags"}], "response": {"200": [{"to": "body.counts", "from": "app.body.counts"}]}}}`)
+	if got := strings.Join(CheckMigration(older, next, &Migration{}), "; "); !strings.Contains(got, "body.counts is carried over with a different type or values") {
+		t.Fatalf("got %q", got)
 	}
 }

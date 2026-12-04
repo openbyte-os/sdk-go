@@ -1,6 +1,7 @@
 package apidef
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"strings"
@@ -16,30 +17,33 @@ type coverage struct {
 	// blocked are the paths an op writes beneath a value that is not an
 	// object, which fails at run time.
 	blocked []string
+	// targetModels are the models of the shape the step writes to.
+	targetModels map[string]*Schema
 }
 
 type held struct {
 	schema *Schema
 	// sure is set when the value is always there: required where it came
 	// from, or written by set or default.
-	sure bool
+	sure   bool
+	models map[string]*Schema
 }
 
 // coverageOf is what a shape with leaves holds before any op runs.
-func coverageOf(leaves []leaf) *coverage {
-	c := &coverage{leaves: map[string]held{}}
+func coverageOf(leaves []leaf, targetModels map[string]*Schema) *coverage {
+	c := &coverage{leaves: map[string]held{}, targetModels: targetModels}
 	for _, l := range leaves {
-		c.leaves[l.path] = held{schema: l.schema, sure: l.required}
+		c.leaves[l.path] = held{schema: l.schema, sure: l.required, models: l.models}
 	}
 	return c
 }
 
 // responseLeaves are the values of a response body.
-func responseLeaves(rev *Revision, response *Response) []leaf {
+func responseLeaves(rev *Revision, response *Response) ([]leaf, error) {
 	if response.Schema == nil {
-		return nil
+		return nil, nil
 	}
-	return contractLeaves("body", response.Schema, rev.Models, true, 0)
+	return contractLeaves("body", response.Schema, rev.Models, true)
 }
 
 func paramLeaf(p *Param) string {
@@ -123,7 +127,7 @@ func (c *coverage) simulate(base string, ops []*Op, target func(leaf string) *Sc
 			}
 			c.drop(leaf)
 			c.checkBeneath(leaf)
-			c.leaves[leaf] = held{schema: target(leaf), sure: true}
+			c.leaves[leaf] = held{schema: target(leaf), sure: true, models: c.targetModels}
 			c.written = append(c.written, leaf)
 		case op.Remove != "":
 			c.drop(leafPath(base, op.Remove))
@@ -157,7 +161,7 @@ func (c *coverage) missing(want []leaf) []string {
 		switch {
 		case !ok:
 			out = append(out, l.path+" is required and the step neither carries it over nor writes it")
-		case h.schema == nil || !same(h.schema, l.schema):
+		case h.schema == nil || !same(h.schema, h.models, l.schema, l.models):
 			out = append(out, l.path+" is carried over with a different type or values")
 		case !h.sure:
 			out = append(out, l.path+" is required but carried over from a value that may be absent")
@@ -172,15 +176,16 @@ func (c *coverage) writtenAbove(path string) bool {
 }
 
 // requestLeaves are the values of a request: params, then the body.
-func requestLeaves(rev *Revision) []leaf {
+func requestLeaves(rev *Revision) ([]leaf, error) {
 	var out []leaf
 	for _, p := range rev.Params {
-		out = append(out, leaf{paramLeaf(p), resolve(&p.Schema, rev.Models), p.Required})
+		out = append(out, leaf{paramLeaf(p), resolve(&p.Schema, rev.Models), p.Required, rev.Models})
 	}
-	if rev.Body != nil {
-		out = append(out, contractLeaves("body", &rev.Body.Schema, rev.Models, rev.Body.Required, 0)...)
+	if rev.Body == nil {
+		return out, nil
 	}
-	return out
+	body, err := contractLeaves("body", &rev.Body.Schema, rev.Models, rev.Body.Required)
+	return append(out, body...), err
 }
 
 // leafSchema finds the schema of a leaf path among leaves, or under a field
@@ -226,9 +231,13 @@ func requestGaps(older, next *Revision, step *Migration) []string {
 	if older.Body != nil {
 		olderBody = &older.Body.Schema
 	}
-	request := coverageOf(requestLeaves(older))
+	have, err := requestLeaves(older)
+	want, wantErr := requestLeaves(next)
+	if err = errors.Join(err, wantErr); err != nil {
+		return []string{sideRequest + ": " + err.Error()}
+	}
+	request := coverageOf(have, next.Models)
 	base := bodyBase(olderBody, older.Models)
-	want := requestLeaves(next)
 	request.simulate(base, step.UpgradeRequest, leafSchema(want, requestShape(next), base))
 	var out []string
 	for _, problem := range request.missing(want) {
@@ -242,13 +251,18 @@ func responseGaps(older, next *Revision, step *Migration, pair statusPair) []str
 	if olderResponse.Schema == nil {
 		return nil
 	}
-	response := coverageOf(responseLeaves(next, nextResponse))
+	where := sideResponse + " " + pair.returned + " (from " + pair.received + "): "
+	have, err := responseLeaves(next, nextResponse)
+	want, wantErr := responseLeaves(older, olderResponse)
+	if err = errors.Join(err, wantErr); err != nil {
+		return []string{where + err.Error()}
+	}
+	response := coverageOf(have, older.Models)
 	base := bodyBase(nextResponse.Schema, next.Models)
-	want := responseLeaves(older, olderResponse)
 	response.simulate(base, step.DowngradeResponse.For(pair.returned), leafSchema(want, responseShape(older, olderResponse), base))
 	var out []string
 	for _, problem := range response.missing(want) {
-		out = append(out, sideResponse+" "+pair.returned+" (from "+pair.received+"): "+problem)
+		out = append(out, where+problem)
 	}
 	return out
 }

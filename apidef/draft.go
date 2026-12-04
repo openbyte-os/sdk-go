@@ -188,17 +188,42 @@ func (d *Document) convertOlder(ctx context.Context, id string, runner Runner) (
 	return true, nil
 }
 
-// leaf is one value a contract carries, at a mapping path.
+// leaf is one value a contract carries, at a mapping path, with the models
+// its schema refers to.
 type leaf struct {
 	path     string
 	schema   *Schema
 	required bool
+	models   map[string]*Schema
 }
+
+// maxContractNodes bounds the schemas one walk of a contract visits, so a
+// model that refers to itself cannot make the walk exponential.
+const maxContractNodes = 10_000
+
+var errTooManyValues = fmt.Errorf("the contract has more than %d values to compare", maxContractNodes)
 
 // contractLeaves lists the values of a schema under a mapping path. An object's
 // fields and an array's elements are followed; everything else is one value.
-func contractLeaves(path string, s *Schema, models map[string]*Schema, required bool, depth int) []leaf {
-	s = resolve(s, models)
+func contractLeaves(path string, s *Schema, models map[string]*Schema, required bool) ([]leaf, error) {
+	w := &leafWalk{models: models, left: maxContractNodes}
+	out := w.walk(path, s, required, 0)
+	if w.left < 0 {
+		return nil, errTooManyValues
+	}
+	return out, nil
+}
+
+type leafWalk struct {
+	models map[string]*Schema
+	left   int
+}
+
+func (w *leafWalk) walk(path string, s *Schema, required bool, depth int) []leaf {
+	if w.left--; w.left < 0 {
+		return nil
+	}
+	s = resolve(s, w.models)
 	if s == nil || depth > 16 {
 		return nil
 	}
@@ -206,25 +231,36 @@ func contractLeaves(path string, s *Schema, models map[string]*Schema, required 
 	case s.Type == TypeObject && len(s.Fields) > 0 && s.Keyed == "":
 		var out []leaf
 		for _, f := range s.Fields {
-			out = append(out, contractLeaves(path+"."+f.Name, &f.Schema, models, required && f.Required, depth+1)...)
+			out = append(out, w.walk(path+"."+f.Name, &f.Schema, required && f.Required, depth+1)...)
 		}
 		return out
 	case s.Type == TypeArray && s.Items != nil:
-		return contractLeaves(path+"[]", s.Items, models, required, depth+1)
+		return w.walk(path+"[]", s.Items, required, depth+1)
 	}
-	return []leaf{{path, s, required}}
+	return []leaf{{path, s, required, w.models}}
 }
 
-// same reports whether a value of schema a can stand where b is expected.
-func same(a, b *Schema) bool {
-	if a.Type != b.Type {
+// same reports whether a value of schema a, with its models, can stand where
+// b is expected. A map's or list's items must be the same too.
+func same(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema) bool {
+	return sameAt(a, aModels, b, bModels, 0)
+}
+
+func sameAt(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema, depth int) bool {
+	a, b = resolve(a, aModels), resolve(b, bModels)
+	if a == nil || b == nil || a.Type != b.Type || depth > 16 {
 		return false
 	}
-	if a.Type == TypeEnum {
+	switch a.Type {
+	case TypeEnum:
 		for _, value := range a.Enum {
 			if !slices.ContainsFunc(b.Enum, func(other *EnumValue) bool { return other.Value == value.Value }) {
 				return false
 			}
+		}
+	case TypeMap, TypeArray:
+		if a.Items != nil || b.Items != nil {
+			return a.Items != nil && b.Items != nil && sameAt(a.Items, aModels, b.Items, bModels, depth+1)
 		}
 	}
 	return true
@@ -243,19 +279,26 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 	var unresolved []string
 
 	// Request: build what the newer shape takes from what the older one was given.
+	leavesOf := func(where string, s *Schema, models map[string]*Schema, required bool) []leaf {
+		out, err := contractLeaves("body", s, models, required)
+		if err != nil {
+			unresolved = append(unresolved, where+": "+err.Error())
+		}
+		return out
+	}
 	given := map[string]*Schema{}
 	for _, p := range older.Params {
 		given[p.In+"."+p.Name] = resolve(&p.Schema, older.Models)
 	}
 	if older.Body != nil {
-		for _, l := range contractLeaves("body", &older.Body.Schema, older.Models, true, 0) {
+		for _, l := range leavesOf("request", &older.Body.Schema, older.Models, true) {
 			given[l.path] = l.schema
 		}
 	}
 	want := func(l leaf) {
 		source := given[l.path]
 		switch {
-		case source != nil && same(source, l.schema):
+		case source != nil && same(source, older.Models, l.schema, newer.Models):
 			m.Request = append(m.Request, &Rule{To: l.path, From: l.path})
 		case source != nil:
 			unresolved = append(unresolved, "request "+l.path+" has a different type or values in the new contract")
@@ -266,10 +309,10 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 		}
 	}
 	for _, p := range newer.Params {
-		want(leaf{p.In + "." + p.Name, resolve(&p.Schema, newer.Models), p.Required})
+		want(leaf{p.In + "." + p.Name, resolve(&p.Schema, newer.Models), p.Required, newer.Models})
 	}
 	if newer.Body != nil {
-		for _, l := range contractLeaves("body", &newer.Body.Schema, newer.Models, newer.Body.Required, 0) {
+		for _, l := range leavesOf("request", &newer.Body.Schema, newer.Models, newer.Body.Required) {
 			want(l)
 		}
 	}
@@ -291,13 +334,13 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			continue
 		}
 		returned := map[string]*Schema{}
-		for _, l := range contractLeaves("body", answer.Schema, newer.Models, true, 0) {
+		for _, l := range leavesOf("response "+status, answer.Schema, newer.Models, true) {
 			returned[l.path] = l.schema
 		}
-		for _, l := range contractLeaves("body", response.Schema, older.Models, true, 0) {
+		for _, l := range leavesOf("response "+status, response.Schema, older.Models, true) {
 			source := returned[l.path]
 			switch {
-			case source != nil && same(source, l.schema):
+			case source != nil && same(source, newer.Models, l.schema, older.Models):
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, From: "response." + l.path})
 			case source != nil:
 				unresolved = append(unresolved, "response "+status+" "+l.path+" has a different type or values in the new contract")
