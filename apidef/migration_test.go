@@ -648,10 +648,10 @@ func TestSameComparesTheItemsOfMapsAndLists(t *testing.T) {
 	ints := &Schema{Type: TypeMap, Items: &Schema{Type: TypeInteger}}
 	texts := &Schema{Type: TypeMap, Items: &Schema{Type: TypeRef, Ref: "Text"}}
 	models := map[string]*Schema{"Text": {Type: TypeString}}
-	if same(ints, nil, texts, models) || !same(texts, models, &Schema{Type: TypeMap, Items: &Schema{Type: TypeString}}, nil) {
+	if same(ints, nil, texts, models, newCompareBudget()) || !same(texts, models, &Schema{Type: TypeMap, Items: &Schema{Type: TypeString}}, nil, newCompareBudget()) {
 		t.Fatal("map items are not compared")
 	}
-	if same(&Schema{Type: TypeArray, Items: &Schema{Type: TypeInteger}}, nil, &Schema{Type: TypeArray, Items: &Schema{Type: TypeString}}, nil) {
+	if same(&Schema{Type: TypeArray, Items: &Schema{Type: TypeInteger}}, nil, &Schema{Type: TypeArray, Items: &Schema{Type: TypeString}}, nil, newCompareBudget()) {
 		t.Fatal("list items are not compared")
 	}
 
@@ -702,12 +702,12 @@ func TestSameComparesTheFieldsOfObjectItems(t *testing.T) {
 	amounts := func(of string) *Schema {
 		return &Schema{Type: TypeMap, Items: &Schema{Type: TypeObject, Fields: []*Field{{Name: "amount", Required: true, Schema: Schema{Type: of}}}}}
 	}
-	if same(amounts(TypeString), nil, amounts(TypeInteger), nil) || !same(amounts(TypeInteger), nil, amounts(TypeInteger), nil) {
+	if same(amounts(TypeString), nil, amounts(TypeInteger), nil, newCompareBudget()) || !same(amounts(TypeInteger), nil, amounts(TypeInteger), nil, newCompareBudget()) {
 		t.Fatal("object items are not compared by field")
 	}
 	optional := amounts(TypeInteger)
 	optional.Items.Fields[0].Required = false
-	if same(optional, nil, amounts(TypeInteger), nil) || !same(amounts(TypeInteger), nil, optional, nil) {
+	if same(optional, nil, amounts(TypeInteger), nil, newCompareBudget()) || !same(amounts(TypeInteger), nil, optional, nil, newCompareBudget()) {
 		t.Fatal("a required field must be required where it comes from")
 	}
 	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/prices",
@@ -731,7 +731,7 @@ func TestSameStopsOnAModelThatRefersToItself(t *testing.T) {
 	for _, name := range []string{"Tree", "Node"} {
 		done := make(chan bool, 1)
 		go func() {
-			done <- same(&Schema{Type: TypeRef, Ref: name}, models, &Schema{Type: TypeRef, Ref: name}, models)
+			done <- same(&Schema{Type: TypeRef, Ref: name}, models, &Schema{Type: TypeRef, Ref: name}, models, newCompareBudget())
 		}()
 		select {
 		case got := <-done:
@@ -742,7 +742,7 @@ func TestSameStopsOnAModelThatRefersToItself(t *testing.T) {
 			t.Fatalf("comparing %s did not finish", name)
 		}
 	}
-	if same(&Schema{Type: TypeRef, Ref: "Tree"}, models, &Schema{Type: TypeRef, Ref: "Node"}, models) {
+	if same(&Schema{Type: TypeRef, Ref: "Tree"}, models, &Schema{Type: TypeRef, Ref: "Node"}, models, newCompareBudget()) {
 		t.Fatal("Tree and Node are the same")
 	}
 }
@@ -818,5 +818,39 @@ func TestARequiredValueUnderAnOptionalObjectOfTheRequest(t *testing.T) {
 	}
 	if problems := CheckMigration(older, next, parseStep(t, `{"upgradeRequest": [{"rename": {"from": "opts.a", "to": "opts.b"}}]}`)); len(problems) != 0 {
 		t.Fatalf("the rename completes it: %v", problems)
+	}
+}
+
+func TestAValueIsPresentOnlyUnderItsOwnGuard(t *testing.T) {
+	older, next := shapesOf(t,
+		`[{"name": "c", "type": "object", "fields": [{"name": "x", "type": "string", "required": true}, {"name": "z", "type": "string", "required": true}]}]`,
+		`[{"name": "a", "type": "object", "fields": [{"name": "x", "type": "string", "required": true}]}, {"name": "s", "type": "string", "required": true}]`)
+	moved := parseStep(t, `{"downgradeResponse": [{"rename": {"from": "a.x", "to": "c.x"}}, {"rename": {"from": "s", "to": "c.z"}}]}`)
+	if got := strings.Join(CheckMigration(older, next, moved), "; "); !strings.Contains(got, "body.c.x is required whenever body.c is there but carried over from a value that may be absent") {
+		t.Fatalf("got %q", got)
+	}
+	whole := parseStep(t, `{"downgradeResponse": [{"rename": {"from": "a", "to": "c"}}, {"copy": {"from": "s", "to": "c.z"}}]}`)
+	if got := strings.Join(CheckMigration(older, next, whole), "; "); strings.Contains(got, "body.c.x") {
+		t.Fatalf("a whole object moved keeps its guard: %q", got)
+	}
+}
+
+func TestOneBudgetCoversEveryComparisonOfACheck(t *testing.T) {
+	budget := &compareBudget{left: 3}
+	text := &Schema{Type: TypeString}
+	for range 3 {
+		if !same(text, nil, text, nil, budget) {
+			t.Fatal("ran out early")
+		}
+	}
+	if same(text, nil, text, nil, budget) {
+		t.Fatal("a spent budget still compares")
+	}
+	wide := &Schema{Type: TypeObject, Fields: make([]*Field, 10)}
+	for i := range wide.Fields {
+		wide.Fields[i] = &Field{Name: strconv.Itoa(i), Schema: Schema{Type: TypeString}}
+	}
+	if same(wide, nil, wide, nil, &compareBudget{left: 15}) {
+		t.Fatal("fields are not counted")
 	}
 }

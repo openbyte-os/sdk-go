@@ -194,20 +194,23 @@ func (d *Document) convertOlder(ctx context.Context, id string, runner Runner) (
 type leaf struct {
 	path   string
 	schema *Schema
-	// required is set when the value is always there.
-	required bool
-	models   map[string]*Schema
-	// present is set when the value is always there once guard, its nearest
-	// optional object or list, is. guard is empty when nothing above it is
-	// optional, and present is then required.
-	present bool
-	guard   string
+	models map[string]*Schema
+	presence
 }
 
-// presence is what a walk knows about the values beneath a schema.
+// presence is when a value is there. required is set when it always is;
+// present when it is whenever guard, its nearest optional object or list,
+// is. guard is empty when nothing above it is optional, and present is then
+// required.
 type presence struct {
 	required, present bool
 	guard             string
+}
+
+// needed reports whether the value must be there, given the paths that
+// hold something.
+func (l leaf) needed(holds map[string]bool) bool {
+	return l.required || l.present && holds[l.guard]
 }
 
 // maxContractNodes bounds the schemas one walk of a contract visits, so a
@@ -269,21 +272,36 @@ func (w *leafWalk) walk(path string, s *Schema, p presence, optional bool, depth
 	case list:
 		return w.walk(path+"[]", s.Items, p, false, depth+1)
 	}
-	return []leaf{{path: path, schema: s, required: p.required, models: w.models, present: p.present, guard: p.guard}}
+	return []leaf{{path: path, schema: s, models: w.models, presence: p}}
+}
+
+// maxCompareWork bounds the schemas and fields one check of a step or
+// conversion compares, across all of its comparisons.
+const maxCompareWork = 1_000_000
+
+// compareBudget is the work left to one check's comparisons.
+type compareBudget struct{ left int }
+
+func newCompareBudget() *compareBudget { return &compareBudget{left: maxCompareWork} }
+
+// spend takes n from the budget and reports whether any was left.
+func (b *compareBudget) spend(n int) bool {
+	b.left -= n
+	return b.left >= 0
 }
 
 // same reports whether a value of schema a, with its models, can stand where
 // b is expected. A map's or list's items, and an object's fields, must be the
-// same too. A comparison past maxContractNodes schemas or maxSchemaDepth deep
+// same too. A comparison once budget is spent, or past maxSchemaDepth deep,
 // is not the same.
-func same(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema) bool {
-	c := &comparison{aModels: aModels, bModels: bModels, left: maxContractNodes, refs: map[[2]string]bool{}}
+func same(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema, budget *compareBudget) bool {
+	c := &comparison{aModels: aModels, bModels: bModels, budget: budget, refs: map[[2]string]bool{}}
 	return c.same(a, b, 0)
 }
 
 type comparison struct {
 	aModels, bModels map[string]*Schema
-	left             int
+	budget           *compareBudget
 	// refs are the pairs of models already being compared. Meeting one again
 	// takes it as the same: any difference fails the whole comparison where
 	// it is found, so a model that refers to itself compares once.
@@ -299,7 +317,7 @@ func (c *comparison) same(a, b *Schema, depth int) bool {
 		c.refs[pair] = true
 	}
 	a, b = resolve(a, c.aModels), resolve(b, c.bModels)
-	if c.left--; c.left < 0 || a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
+	if !c.budget.spend(1) || a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
 		return false
 	}
 	switch a.Type {
@@ -322,8 +340,15 @@ func (c *comparison) same(a, b *Schema, depth int) bool {
 // sameFields reports whether object a carries every field b declares, with
 // the same schema, and each field b requires.
 func (c *comparison) sameFields(a, b *Schema, depth int) bool {
+	if !c.budget.spend(len(a.Fields) + len(b.Fields)) {
+		return false
+	}
+	fields := make(map[string]*Field, len(a.Fields))
+	for _, f := range a.Fields {
+		fields[f.Name] = f
+	}
 	for _, want := range b.Fields {
-		got := a.Field(want.Name)
+		got := fields[want.Name]
 		switch {
 		case got == nil:
 			if want.Required {
@@ -349,6 +374,7 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 	var unresolved []string
 
 	// Request: build what the newer shape takes from what the older one was given.
+	budget := newCompareBudget()
 	leavesOf := func(where string, s *Schema, models map[string]*Schema, required bool) []leaf {
 		out, err := contractLeaves("body", s, models, required)
 		if err != nil {
@@ -365,22 +391,22 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			given[l.path] = l.schema
 		}
 	}
-	givenHolds := ancestorPaths(slices.Collect(maps.Keys(given)))
+	givenHolds := ancestorPaths(maps.Keys(given))
 	want := func(l leaf) {
 		source := given[l.path]
 		switch {
-		case source != nil && same(source, older.Models, l.schema, newer.Models):
+		case source != nil && same(source, older.Models, l.schema, newer.Models, budget):
 			m.Request = append(m.Request, &Rule{To: l.path, From: l.path})
 		case source != nil:
 			unresolved = append(unresolved, "request "+l.path+" has a different type or values in the new contract")
 		case len(l.schema.Default) > 0:
 			m.Request = append(m.Request, &Rule{To: l.path, Value: l.schema.Default})
-		case l.required || l.present && givenHolds[l.guard]:
+		case l.needed(givenHolds):
 			unresolved = append(unresolved, "request "+l.path+" is required by the new contract and has no default")
 		}
 	}
 	for _, p := range newer.Params {
-		want(leaf{path: p.In + "." + p.Name, schema: resolve(&p.Schema, newer.Models), required: p.Required, models: newer.Models, present: p.Required})
+		want(leaf{path: p.In + "." + p.Name, schema: resolve(&p.Schema, newer.Models), models: newer.Models, presence: presence{required: p.Required, present: p.Required}})
 	}
 	if newer.Body != nil {
 		for _, l := range leavesOf("request", &newer.Body.Schema, newer.Models, newer.Body.Required) {
@@ -408,17 +434,17 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 		for _, l := range leavesOf("response "+status, answer.Schema, newer.Models, true) {
 			returned[l.path] = l.schema
 		}
-		returnedHolds := ancestorPaths(slices.Collect(maps.Keys(returned)))
+		returnedHolds := ancestorPaths(maps.Keys(returned))
 		for _, l := range leavesOf("response "+status, response.Schema, older.Models, true) {
 			source := returned[l.path]
 			switch {
-			case source != nil && same(source, newer.Models, l.schema, older.Models):
+			case source != nil && same(source, newer.Models, l.schema, older.Models, budget):
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, From: "response." + l.path})
 			case source != nil:
 				unresolved = append(unresolved, "response "+status+" "+l.path+" has a different type or values in the new contract")
 			case len(l.schema.Default) > 0:
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, Value: l.schema.Default})
-			case l.required || l.present && returnedHolds[l.guard]:
+			case l.needed(returnedHolds):
 				unresolved = append(unresolved, "response "+status+" "+l.path+" is promised by the older contract and the new contract does not return it")
 			}
 		}
