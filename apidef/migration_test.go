@@ -435,3 +435,40 @@ func TestAStepsWorkIsBounded(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestDowngradeOpsAreKeyedByTheOlderStatus(t *testing.T) {
+	next := parseRevision(t, `{
+	  "since": "2026-12-01", "method": "POST", "path": "/notes",
+	  "responses": {"201": {"schema": {"type": "object", "fields": [{"name": "title", "type": "string", "required": true}]}}},
+	  "mapping": {"calls": [{"name": "app", "method": "POST", "path": "/notes"}], "response": {"201": [{"to": "body.title", "from": "app.body.title"}]}}
+	}`)
+	older := parseRevision(t, `{
+	  "since": "2026-10-01", "method": "POST", "path": "/notes",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "name", "type": "string", "required": true}]}}},
+	  "mapping": {"convertTo": "2026-12-01", "migrate": {
+	    "downgradeResponse": {"200": [{"rename": {"from": "title", "to": "name"}}]},
+	    "tests": [{"name": "Renamed", "next": {"status": 201, "body": {"title": "Hi"}}, "expect": {"status": 200, "body": {"name": "Hi"}}}]
+	  }}
+	}`)
+	if problems := CheckMigration(older, next, older.Mapping.Migrate); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+	misspelt := parseStep(t, `{"downgradeResponse": {"200": [{"rename": {"from": "titel", "to": "name"}}]}}`)
+	if problems := strings.Join(CheckMigration(older, next, misspelt), "; "); !strings.Contains(problems, "downgradeResponse 200 (from 201) op 1: titel is not in the shape it reads from") {
+		t.Fatalf("got %q", problems)
+	}
+	for _, result := range older.Mapping.Migrate.RunTests(older, next) {
+		if !result.Passed() {
+			t.Fatalf("%s: %v", result.Name, result.Problems)
+		}
+	}
+	op := &Operation{Revisions: []*Revision{older, next}}
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(201, `{"title": "Hi"}`) }}
+	res, err := Execute(context.Background(), op, older, &Request{}, backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Status != 200 || string(res.Body) != `{"name":"Hi"}` {
+		t.Fatalf("response was %d %s", res.Status, res.Body)
+	}
+}

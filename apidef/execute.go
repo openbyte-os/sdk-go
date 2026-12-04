@@ -400,11 +400,12 @@ func (x *execution) migrate(rev, later *Revision, roots map[string]any, depth in
 		}
 		return nil, upstream("revision %s failed with an error this revision does not declare: %v", later.Since, err)
 	}
-	built, err := step.downgrade(out)
+	status := rev.statusFor(out.status)
+	built, err := step.downgrade(out, status)
 	if err != nil {
 		return nil, upstream("downgrading the response of revision %s: %v", later.Since, err)
 	}
-	return rev.outcome(rev.statusFor(out.status), built)
+	return rev.outcome(status, built)
 }
 
 // outcome checks what a transformer built for one declared response against

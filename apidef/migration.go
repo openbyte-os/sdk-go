@@ -7,6 +7,7 @@ import (
 	"maps"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -534,8 +535,9 @@ func (m *Migration) upgrade(roots map[string]any) (unchecked, error) {
 }
 
 // downgrade turns the next shape's response into what the older shape's
-// rules would build: body, header and nextCursor.
-func (m *Migration) downgrade(out *outcome) (map[string]any, error) {
+// rules would build: body, header and nextCursor. status is the older
+// shape's status for the response, which picks the ops.
+func (m *Migration) downgrade(out *outcome, status int) (map[string]any, error) {
 	header, _ := clonePlain(out.header).(map[string]any)
 	if header == nil {
 		header = map[string]any{}
@@ -547,7 +549,7 @@ func (m *Migration) downgrade(out *outcome) (map[string]any, error) {
 	if out.next != nil {
 		msg["$nextCursor"] = out.next
 	}
-	if err := run(m.DowngradeResponse.For(fmt.Sprint(out.status)), msg); err != nil {
+	if err := run(m.DowngradeResponse.For(strconv.Itoa(status)), msg); err != nil {
 		return nil, err
 	}
 	built := map[string]any{"header": msg["$header"]}

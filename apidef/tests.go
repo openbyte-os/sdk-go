@@ -351,7 +351,10 @@ func (m *Migration) testResponse(test *MigrationTest, older *Revision, fail func
 	for name, value := range test.Next.Headers {
 		header[strings.ToLower(name)] = value
 	}
-	built, err := m.downgrade(&outcome{status: status, header: header, body: body})
+	if older != nil {
+		status = older.statusFor(status)
+	}
+	built, err := m.downgrade(&outcome{status: status, header: header, body: body}, status)
 	if err != nil {
 		fail("downgrading the response: %v", err)
 		return
@@ -359,7 +362,7 @@ func (m *Migration) testResponse(test *MigrationTest, older *Revision, fail func
 	got := &outcome{status: status, body: built["body"]}
 	got.header, _ = built["header"].(map[string]any)
 	if older != nil {
-		if got, err = older.outcome(older.statusFor(status), built); err != nil {
+		if got, err = older.outcome(status, built); err != nil {
 			fail("downgraded response does not match the older shape: %v", PublicError(err).Detail)
 			return
 		}

@@ -21,20 +21,17 @@ func CheckMigration(older, next *Revision, step *Migration) []string {
 			fail("%s %s: not a response of the older shape", sideResponse, status)
 		}
 	}
-	for _, status := range successStatuses(older) {
-		ops := step.DowngradeResponse.For(status)
-		if len(ops) == 0 {
+	// Each success status of next is answered with the older status it maps
+	// to, as Execute maps it, and that status picks the ops.
+	for _, received := range successStatuses(next) {
+		code, _ := strconv.Atoi(received)
+		status := strconv.Itoa(older.statusFor(code))
+		ops, returned := step.DowngradeResponse.For(status), older.Responses[status]
+		if len(ops) == 0 || returned == nil {
 			continue
 		}
-		answer := next.Responses[status]
-		if answer == nil {
-			answer = next.Responses[strconv.Itoa(next.statusFor(0))]
-		}
-		if answer == nil {
-			fail("%s %s: the next shape has no successful response", sideResponse, status)
-			continue
-		}
-		checkShapes(sideResponse+" "+status, responseShape(next, answer), responseShape(older, older.Responses[status]), ops, fail)
+		where := fmt.Sprintf("%s %s (from %s)", sideResponse, status, received)
+		checkShapes(where, responseShape(next, next.Responses[received]), responseShape(older, returned), ops, fail)
 	}
 	for _, code := range slices.Sorted(maps.Keys(step.Errors)) {
 		if next.errorCode(code) == nil {
