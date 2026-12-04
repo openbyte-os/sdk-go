@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 )
@@ -191,10 +192,22 @@ func (d *Document) convertOlder(ctx context.Context, id string, runner Runner) (
 // leaf is one value a contract carries, at a mapping path, with the models
 // its schema refers to.
 type leaf struct {
-	path     string
-	schema   *Schema
+	path   string
+	schema *Schema
+	// required is set when the value is always there.
 	required bool
 	models   map[string]*Schema
+	// present is set when the value is always there once guard, its nearest
+	// optional object or list, is. guard is empty when nothing above it is
+	// optional, and present is then required.
+	present bool
+	guard   string
+}
+
+// presence is what a walk knows about the values beneath a schema.
+type presence struct {
+	required, present bool
+	guard             string
 }
 
 // maxContractNodes bounds the schemas one walk of a contract visits, so a
@@ -215,7 +228,7 @@ var errTooManyValues = fmt.Errorf("the contract has more than %d values to compa
 // fields and an array's elements are followed; everything else is one value.
 func contractLeaves(path string, s *Schema, models map[string]*Schema, required bool) ([]leaf, error) {
 	w := &leafWalk{models: models, left: maxContractNodes}
-	out := w.walk(path, s, required, 0)
+	out := w.walk(path, s, presence{required: true, present: true}, !required, 0)
 	if w.left < 0 {
 		return nil, errTooManyValues
 	}
@@ -227,7 +240,9 @@ type leafWalk struct {
 	left   int
 }
 
-func (w *leafWalk) walk(path string, s *Schema, required bool, depth int) []leaf {
+// walk lists the values beneath path. An optional object or list becomes
+// the guard of the values beneath it.
+func (w *leafWalk) walk(path string, s *Schema, p presence, optional bool, depth int) []leaf {
 	if w.left--; w.left < 0 || len(path) > maxLeafPath {
 		w.left = -1
 		return nil
@@ -236,17 +251,25 @@ func (w *leafWalk) walk(path string, s *Schema, required bool, depth int) []leaf
 	if s == nil || depth > maxSchemaDepth {
 		return nil
 	}
+	object := s.Type == TypeObject && len(s.Fields) > 0 && s.Keyed == ""
+	list := s.Type == TypeArray && s.Items != nil
 	switch {
-	case s.Type == TypeObject && len(s.Fields) > 0 && s.Keyed == "":
+	case optional && (object || list):
+		p = presence{present: true, guard: path}
+	case optional:
+		p = presence{guard: p.guard}
+	}
+	switch {
+	case object:
 		var out []leaf
 		for _, f := range s.Fields {
-			out = append(out, w.walk(path+"."+f.Name, &f.Schema, required && f.Required, depth+1)...)
+			out = append(out, w.walk(path+"."+f.Name, &f.Schema, p, !f.Required, depth+1)...)
 		}
 		return out
-	case s.Type == TypeArray && s.Items != nil:
-		return w.walk(path+"[]", s.Items, required, depth+1)
+	case list:
+		return w.walk(path+"[]", s.Items, p, false, depth+1)
 	}
-	return []leaf{{path, s, required, w.models}}
+	return []leaf{{path: path, schema: s, required: p.required, models: w.models, present: p.present, guard: p.guard}}
 }
 
 // same reports whether a value of schema a, with its models, can stand where
@@ -342,6 +365,7 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			given[l.path] = l.schema
 		}
 	}
+	givenHolds := ancestorPaths(slices.Collect(maps.Keys(given)))
 	want := func(l leaf) {
 		source := given[l.path]
 		switch {
@@ -351,12 +375,12 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			unresolved = append(unresolved, "request "+l.path+" has a different type or values in the new contract")
 		case len(l.schema.Default) > 0:
 			m.Request = append(m.Request, &Rule{To: l.path, Value: l.schema.Default})
-		case l.required:
+		case l.required || l.present && givenHolds[l.guard]:
 			unresolved = append(unresolved, "request "+l.path+" is required by the new contract and has no default")
 		}
 	}
 	for _, p := range newer.Params {
-		want(leaf{p.In + "." + p.Name, resolve(&p.Schema, newer.Models), p.Required, newer.Models})
+		want(leaf{path: p.In + "." + p.Name, schema: resolve(&p.Schema, newer.Models), required: p.Required, models: newer.Models, present: p.Required})
 	}
 	if newer.Body != nil {
 		for _, l := range leavesOf("request", &newer.Body.Schema, newer.Models, newer.Body.Required) {
@@ -384,6 +408,7 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 		for _, l := range leavesOf("response "+status, answer.Schema, newer.Models, true) {
 			returned[l.path] = l.schema
 		}
+		returnedHolds := ancestorPaths(slices.Collect(maps.Keys(returned)))
 		for _, l := range leavesOf("response "+status, response.Schema, older.Models, true) {
 			source := returned[l.path]
 			switch {
@@ -393,7 +418,7 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 				unresolved = append(unresolved, "response "+status+" "+l.path+" has a different type or values in the new contract")
 			case len(l.schema.Default) > 0:
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, Value: l.schema.Default})
-			case l.required:
+			case l.required || l.present && returnedHolds[l.guard]:
 				unresolved = append(unresolved, "response "+status+" "+l.path+" is promised by the older contract and the new contract does not return it")
 			}
 		}

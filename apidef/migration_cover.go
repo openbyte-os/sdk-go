@@ -25,15 +25,17 @@ type held struct {
 	schema *Schema
 	// sure is set when the value is always there: required where it came
 	// from, or written by set or default.
-	sure   bool
-	models map[string]*Schema
+	sure bool
+	// present is set when the value is always there once its guard is.
+	present bool
+	models  map[string]*Schema
 }
 
 // coverageOf is what a shape with leaves holds before any op runs.
 func coverageOf(leaves []leaf, targetModels map[string]*Schema) *coverage {
 	c := &coverage{leaves: map[string]held{}, targetModels: targetModels}
 	for _, l := range leaves {
-		c.leaves[l.path] = held{schema: l.schema, sure: l.required, models: l.models}
+		c.leaves[l.path] = held{schema: l.schema, sure: l.required, present: l.present, models: l.models}
 	}
 	return c
 }
@@ -153,19 +155,44 @@ func (c *coverage) missing(want []leaf) []string {
 	for _, path := range c.blocked {
 		out = append(out, path+" is written beneath a value that is not an object")
 	}
+	holds := ancestorPaths(slices.Concat(slices.Collect(maps.Keys(c.leaves)), c.written))
 	for _, l := range want {
-		if !l.required || c.writtenAbove(l.path) {
+		if c.writtenAbove(l.path) {
 			continue
 		}
 		h, ok := c.leaves[l.path]
+		needed := l.required || l.present && holds[l.guard]
 		switch {
-		case !ok:
-			out = append(out, l.path+" is required and the step neither carries it over nor writes it")
-		case h.schema == nil || !same(h.schema, h.models, l.schema, l.models):
+		case ok && (h.schema == nil || !same(h.schema, h.models, l.schema, l.models)):
 			out = append(out, l.path+" is carried over with a different type or values")
-		case !h.sure:
-			out = append(out, l.path+" is required but carried over from a value that may be absent")
+		case !needed:
+		case !ok:
+			out = append(out, l.path+" is required"+whenThere(l)+" and the step neither carries it over nor writes it")
+		case !h.sure && (l.required || !h.present):
+			out = append(out, l.path+" is required"+whenThere(l)+" but carried over from a value that may be absent")
 		}
+	}
+	return out
+}
+
+func whenThere(l leaf) string {
+	if l.required {
+		return ""
+	}
+	return " whenever " + l.guard + " is there"
+}
+
+// ancestorPaths are the objects and lists that hold each of paths.
+func ancestorPaths(paths []string) map[string]bool {
+	out := map[string]bool{}
+	for _, path := range paths {
+		for i := range len(path) {
+			if path[i] == '.' {
+				out[path[:i]] = true
+				out[strings.TrimSuffix(path[:i], "[]")] = true
+			}
+		}
+		out[strings.TrimSuffix(path, "[]")] = true
 	}
 	return out
 }
@@ -179,7 +206,7 @@ func (c *coverage) writtenAbove(path string) bool {
 func requestLeaves(rev *Revision) ([]leaf, error) {
 	var out []leaf
 	for _, p := range rev.Params {
-		out = append(out, leaf{paramLeaf(p), resolve(&p.Schema, rev.Models), p.Required, rev.Models})
+		out = append(out, leaf{path: paramLeaf(p), schema: resolve(&p.Schema, rev.Models), required: p.Required, models: rev.Models, present: p.Required})
 	}
 	if rev.Body == nil {
 		return out, nil

@@ -761,3 +761,62 @@ func TestEachFollowsACopyAndOnlyWholeNames(t *testing.T) {
 		t.Fatalf("beneath a rename: %s", got)
 	}
 }
+
+// shapesOf is an older and next GET /thing whose 200 bodies have the given
+// fields, the next one served from the app.
+func shapesOf(t *testing.T, olderFields, nextFields string) (*Revision, *Revision) {
+	t.Helper()
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/thing",
+	  "responses": {"200": {"schema": {"type": "object", "fields": `+olderFields+`}}}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "GET", "path": "/thing",
+	  "responses": {"200": {"schema": {"type": "object", "fields": `+nextFields+`}}},
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/thing"}], "response": {"200": [{"to": "body", "from": "app.body"}]}}}`)
+	return older, next
+}
+
+func TestOptionalValuesAreCheckedToo(t *testing.T) {
+	for want, fields := range map[string][2]string{
+		"body.note is carried over with a different type": {
+			`[{"name": "note", "type": "string"}]`,
+			`[{"name": "note", "type": "integer"}]`},
+		"body.status is carried over with a different type or values": {
+			`[{"name": "status", "type": "enum", "enum": [{"value": "a"}, {"value": "b"}]}]`,
+			`[{"name": "status", "type": "enum", "enum": [{"value": "a"}, {"value": "b"}, {"value": "c"}]}]`},
+		"body.meta.id is required whenever body.meta is there and the step neither carries it over nor writes it": {
+			`[{"name": "meta", "type": "object", "fields": [{"name": "id", "type": "string", "required": true}]}]`,
+			`[{"name": "meta", "type": "object", "fields": [{"name": "ident", "type": "string", "required": true}]}]`},
+	} {
+		t.Run(want, func(t *testing.T) {
+			older, next := shapesOf(t, fields[0], fields[1])
+			if got := strings.Join(CheckMigration(older, next, &Migration{}), "; "); !strings.Contains(got, want) {
+				t.Fatalf("got %q", got)
+			}
+			if _, unresolved := Conversion(older, next); len(unresolved) == 0 {
+				t.Fatal("a conversion was generated")
+			}
+		})
+	}
+	older, next := shapesOf(t,
+		`[{"name": "meta", "type": "object", "fields": [{"name": "id", "type": "string", "required": true}]}]`,
+		`[{"name": "meta", "type": "object", "fields": [{"name": "ident", "type": "string", "required": true}]}]`)
+	if problems := CheckMigration(older, next, parseStep(t, `{"downgradeResponse": [{"rename": {"from": "meta.ident", "to": "meta.id"}}]}`)); len(problems) != 0 {
+		t.Fatalf("the rename completes it: %v", problems)
+	}
+}
+
+func TestARequiredValueUnderAnOptionalObjectOfTheRequest(t *testing.T) {
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/notes", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "opts", "type": "object", "fields": [{"name": "a", "type": "string", "required": true}]}]}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "POST", "path": "/notes", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "opts", "type": "object", "fields": [{"name": "b", "type": "string", "required": true}]}]},
+	  "mapping": {"calls": [{"name": "app", "method": "POST", "path": "/notes"}]}}`)
+	if got := strings.Join(CheckMigration(older, next, &Migration{}), "; "); !strings.Contains(got, "upgradeRequest: body.opts.b is required whenever body.opts is there") {
+		t.Fatalf("got %q", got)
+	}
+	if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), "request body.opts.b is required") {
+		t.Fatalf("got %v", unresolved)
+	}
+	if problems := CheckMigration(older, next, parseStep(t, `{"upgradeRequest": [{"rename": {"from": "opts.a", "to": "opts.b"}}]}`)); len(problems) != 0 {
+		t.Fatalf("the rename completes it: %v", problems)
+	}
+}
