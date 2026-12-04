@@ -913,6 +913,12 @@ func TestARequestValueMadeRequiredIsNotConverted(t *testing.T) {
 	if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), "request body.n is required by the new contract and may be absent from the older one") {
 		t.Fatalf("got %v", unresolved)
 	}
+
+	optionalBody := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/notes", "responses": {"204": {}},
+	  "body": {"type": "object", "fields": [{"name": "n", "type": "string", "required": true}]}}`)
+	if _, unresolved := Conversion(optionalBody, next); !strings.Contains(strings.Join(unresolved, "; "), "request body.n is required by the new contract and may be absent from the older one") {
+		t.Fatalf("an optional body made required: %v", unresolved)
+	}
 }
 
 // addresses is an older and next POST /orders whose optional addr holds a
