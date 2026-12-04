@@ -27,6 +27,13 @@ type Migration struct {
 	Tests  []MigrationTest   `json:"tests,omitempty"`
 }
 
+// Limits that keep a step's work bounded by its input: the ops in one list,
+// counting those inside each, and the values a run may copy.
+const (
+	maxStepOps      = 64
+	maxCopiedValues = 100_000
+)
+
 // AnyStatus keys the DowngradeResponse ops that apply to every success status.
 const AnyStatus = "*"
 
@@ -127,12 +134,12 @@ func ParseMigration(raw []byte) (*Migration, error) {
 	return m, nil
 }
 
-// sides of a step, with the roots a $-path may name on each.
 const (
 	sideRequest  = "upgradeRequest"
 	sideResponse = "downgradeResponse"
 )
 
+// dollarRoots are the roots a $-path may name on each side of a step.
 var dollarRoots = map[string][]string{
 	sideRequest:  {"$query", "$path", "$header"},
 	sideResponse: {"$header", "$nextCursor"},
@@ -148,7 +155,7 @@ func (m *Migration) Problems() []string {
 		where := sideResponse + " " + status
 		if status == AnyStatus {
 			where = sideResponse
-		} else if len(status) != 3 || status[0] != '2' || strings.Trim(status, "0123456789") != "" {
+		} else if !isSuccessStatus(status) {
 			fail("%s: a response is keyed by a success status", where)
 		}
 		checkOps(sideResponse, where, m.DowngradeResponse[status], false, fail)
@@ -171,6 +178,9 @@ func (m *Migration) Problems() []string {
 // checkOps checks each op of one list in order. A path renamed or removed
 // may not be read again until something writes it.
 func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...any)) {
+	if !inItem && countOps(ops) > maxStepOps {
+		fail("%s: a list has at most %d ops, counting those inside each", where, maxStepOps)
+	}
 	var gone []string
 	for i, op := range ops {
 		at := fmt.Sprintf("%s op %d", where, i+1)
@@ -195,8 +205,8 @@ func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...a
 				gone = slices.DeleteFunc(gone, func(g string) bool { return within(g, p) })
 			}
 		}
-		switch kind := op.kinds(); {
-		case len(kind) != 1:
+		switch {
+		case op == nil || op.kindCount() != 1:
 			fail("%s: an op is exactly one of rename, copy, set, default, remove or each", at)
 		case op.Rename != nil:
 			read(op.Rename.From)
@@ -227,6 +237,16 @@ func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...a
 	}
 }
 
+func countOps(ops []*Op) int {
+	n := len(ops)
+	for _, op := range ops {
+		if op != nil && op.Each != nil {
+			n += countOps(op.Each.Ops)
+		}
+	}
+	return n
+}
+
 // pathProblem describes what is wrong with an op path on one side of a step.
 func pathProblem(side, path string, inItem bool) string {
 	segments := strings.Split(path, ".")
@@ -253,14 +273,19 @@ func within(path, ancestor string) bool {
 	return path == ancestor || strings.HasPrefix(path, ancestor+".")
 }
 
-func (op *Op) kinds() []string {
-	var out []string
-	for name, set := range map[string]bool{"rename": op.Rename != nil, "copy": op.Copy != nil, "set": op.Set != nil, "default": op.Default != nil, "remove": op.Remove != "", "each": op.Each != nil} {
+// isSuccessStatus reports whether status is a 2xx status code.
+func isSuccessStatus(status string) bool {
+	return len(status) == 3 && status[0] == '2' && strings.Trim(status, "0123456789") == ""
+}
+
+func (op *Op) kindCount() int {
+	n := 0
+	for _, set := range []bool{op.Rename != nil, op.Copy != nil, op.Set != nil, op.Default != nil, op.Remove != "", op.Each != nil} {
 		if set {
-			out = append(out, name)
+			n++
 		}
 	}
-	return out
+	return n
 }
 
 func (op *Op) write() *Write {
@@ -304,20 +329,25 @@ func (op *Op) touchesBody() bool {
 	return slices.ContainsFunc(paths, func(p string) bool { return !strings.HasPrefix(p, "$") })
 }
 
+// opRun applies a step's ops, counting the values they copy.
+type opRun struct{ copied int }
+
 // run applies ops to msg in order. When the body is a list, an op that
 // touches the body runs on each item.
-func run(ops []*Op, msg message) error {
+func run(ops []*Op, msg message) error { return (&opRun{}).run(ops, msg) }
+
+func (r *opRun) run(ops []*Op, msg message) error {
 	for i, op := range ops {
 		items, list := msg["body"].([]any)
 		if !list || !op.touchesBody() {
-			if err := op.apply(msg); err != nil {
+			if err := r.apply(op, msg); err != nil {
 				return fmt.Errorf("op %d: %w", i+1, err)
 			}
 			continue
 		}
 		for n := range items {
 			msg["body"] = items[n]
-			err := op.apply(msg)
+			err := r.apply(op, msg)
 			items[n] = msg["body"]
 			if err != nil {
 				msg["body"] = items
@@ -329,7 +359,7 @@ func run(ops []*Op, msg message) error {
 	return nil
 }
 
-func (op *Op) apply(msg message) error {
+func (r *opRun) apply(op *Op, msg message) error {
 	switch {
 	case op.Rename != nil:
 		if v, ok := msg.get(op.Rename.From); ok {
@@ -338,6 +368,9 @@ func (op *Op) apply(msg message) error {
 		}
 	case op.Copy != nil:
 		if v, ok := msg.get(op.Copy.From); ok {
+			if r.copied += countValues(v, maxCopiedValues-r.copied); r.copied > maxCopiedValues {
+				return fmt.Errorf("copies more than %d values", maxCopiedValues)
+			}
 			return msg.set(op.Copy.To, clonePlain(v))
 		}
 	case op.Set != nil, op.Default != nil:
@@ -363,7 +396,7 @@ func (op *Op) apply(msg message) error {
 		}
 		for n, item := range items {
 			inner := message{"body": item}
-			if err := run(op.Each.Ops, inner); err != nil {
+			if err := r.run(op.Each.Ops, inner); err != nil {
 				return fmt.Errorf("%s item %d: %w", op.Each.Path, n, err)
 			}
 			items[n] = inner["body"]
@@ -431,6 +464,28 @@ func (msg message) remove(path string) {
 	if ok {
 		delete(parent, steps[len(steps)-1])
 	}
+}
+
+// countValues counts the values in v, stopping once past limit.
+func countValues(v any, limit int) int {
+	n := 1
+	switch t := v.(type) {
+	case map[string]any:
+		for _, item := range t {
+			if n > limit {
+				break
+			}
+			n += countValues(item, limit-n)
+		}
+	case []any:
+		for _, item := range t {
+			if n > limit {
+				break
+			}
+			n += countValues(item, limit-n)
+		}
+	}
+	return n
 }
 
 // clonePlain copies a decoded JSON value, so a copy and its source can change
@@ -517,9 +572,5 @@ func (m *Migration) renamed(older *Revision, err *Error) *Error {
 	if !ok || declared == nil {
 		return nil
 	}
-	message := declared.Description
-	if message == "" {
-		message = "The request could not be completed."
-	}
-	return &Error{Status: declared.Status, Code: declared.Code, Message: message, Detail: err.Detail}
+	return declaredError(declared, err.Detail)
 }

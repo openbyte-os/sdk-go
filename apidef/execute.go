@@ -354,11 +354,7 @@ func (x *execution) serveRules(rev *Revision, roots map[string]any, depth int) (
 			for _, rule := range m.Errors {
 				declared := rev.errorCode(rule.Code)
 				if declared != nil && rule.Status == reply.Status && (rule.Call == "" || rule.Call == call.Name) {
-					message := declared.Description
-					if message == "" {
-						message = "The request could not be completed."
-					}
-					return nil, &Error{Status: declared.Status, Code: declared.Code, Message: message, Detail: fmt.Sprintf("call %s returned %d", call.Name, reply.Status)}
+					return nil, declaredError(declared, fmt.Sprintf("call %s returned %d", call.Name, reply.Status))
 				}
 			}
 			return nil, upstream("call %s returned %d, which no error rule covers", call.Name, reply.Status)
@@ -592,6 +588,15 @@ func (x *execution) answered(rev *Revision, answer *transformer.Output) (*outcom
 		built["nextCursor"] = answer.NextCursor
 	}
 	return rev.outcome(answer.Status, built)
+}
+
+// declaredError is the public error for a declared code.
+func declaredError(declared *ErrorCode, detail string) *Error {
+	message := declared.Description
+	if message == "" {
+		message = "The request could not be completed."
+	}
+	return &Error{Status: declared.Status, Code: declared.Code, Message: message, Detail: detail}
 }
 
 // errorCode returns the contract's declaration of a public error code.

@@ -392,3 +392,46 @@ func TestLatestOfCarriesMigrations(t *testing.T) {
 		t.Fatalf("got %v", err)
 	}
 }
+
+func TestAServedNullStepOrOpIsAProblem(t *testing.T) {
+	for name, migrations := range map[string]string{
+		"null step":       `{"2026-11": null}`,
+		"null op":         `{"2026-11": {"upgradeRequest": [null]}}`,
+		"null op in each": `{"2026-11": {"downgradeResponse": [{"each": {"path": "x", "ops": [null]}}]}}`,
+		"null status ops": `{"2026-11": {"downgradeResponse": {"200": [null]}}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw := `{"format": "openbyte.api/1", "operations": {"ping": {"revisions": [{"method": "GET", "path": "/api/ping", "responses": {"204": {}}}], "migrations": ` + migrations + `}}}`
+			if _, err := Parse([]byte(raw)); err == nil {
+				t.Fatal("parsed")
+			}
+		})
+	}
+	_, older, next := getOffer(t)
+	if problems := CheckMigration(older, next, &Migration{UpgradeRequest: []*Op{nil}}); len(problems) == 0 {
+		t.Fatal("a null op passed")
+	}
+	if err := checkStep(older, next, nil); err == nil {
+		t.Fatal("a null step passed")
+	}
+}
+
+func TestAStepsWorkIsBounded(t *testing.T) {
+	ops := make([]*Op, maxStepOps)
+	for i := range ops {
+		ops[i] = &Op{Remove: "a"}
+	}
+	ops = append(ops, &Op{Each: &EachOp{Path: "b", Ops: []*Op{{Remove: "c"}}}})
+	if problems := strings.Join((&Migration{UpgradeRequest: ops[1:]}).Problems(), "; "); !strings.Contains(problems, "at most 64 ops") {
+		t.Fatalf("got %q", problems)
+	}
+
+	var doubling []*Op
+	for range 40 {
+		doubling = append(doubling, &Op{Copy: &Move{From: "a", To: "a.b"}}, &Op{Copy: &Move{From: "a", To: "a.c"}})
+	}
+	err := run(doubling, message{"body": map[string]any{"a": map[string]any{"b": 1, "c": 2}}})
+	if err == nil || !strings.Contains(err.Error(), "copies more than") {
+		t.Fatalf("got %v", err)
+	}
+}

@@ -89,7 +89,13 @@ func (d *Document) migrationEnds(plan Plan, id, from string) (older, next *Revis
 }
 
 func checkStep(older, next *Revision, step *Migration) error {
-	problems := CheckMigration(older, next, step)
+	if step == nil {
+		return errors.New("the step is empty")
+	}
+	if problems := CheckMigration(older, next, step); len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	var problems []string
 	for _, result := range step.RunTests(older, next) {
 		if !result.Passed() {
 			problems = append(problems, "test "+result.Name+": "+strings.Join(result.Problems, "; "))

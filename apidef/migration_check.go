@@ -50,7 +50,7 @@ func CheckMigration(older, next *Revision, step *Migration) []string {
 func successStatuses(rev *Revision) []string {
 	var out []string
 	for _, status := range slices.Sorted(maps.Keys(rev.Responses)) {
-		if strings.HasPrefix(status, "2") {
+		if isSuccessStatus(status) {
 			out = append(out, status)
 		}
 	}
@@ -151,6 +151,9 @@ func (s *shape) item(path string) *shape {
 func checkShapes(where string, from, to *shape, ops []*Op, fail func(string, ...any)) {
 	var written []string
 	for i, op := range ops {
+		if op == nil {
+			continue
+		}
 		at := fmt.Sprintf("%s op %d", where, i+1)
 		read := func(p string) {
 			if from.at(p) == nil && !slices.ContainsFunc(written, func(w string) bool { return within(p, w) }) {
