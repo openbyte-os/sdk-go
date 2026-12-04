@@ -137,6 +137,8 @@ func (c *coverage) simulate(base string, ops []*Op, target func(leaf string) *Sc
 			c.drop(leafPath(base, op.Remove))
 		case op.Each != nil:
 			c.simulate(leafPath(base, op.Each.Path)+"[]", op.Each.Ops, target)
+		default:
+			c.simulateValueOp(base, op)
 		}
 	}
 }
@@ -294,4 +296,68 @@ func gaps(where string, err error, have, want []leaf, toModels map[string]*Schem
 		out = append(out, where+problem)
 	}
 	return out
+}
+
+// simulateValueOp follows a format, convert, flags or labels op: each value
+// it writes takes the type the op makes and the presence of what it read.
+func (c *coverage) simulateValueOp(base string, op *Op) {
+	switch {
+	case op.Format != nil:
+		c.retype(leafPath(base, op.Format.Path), func(s *Schema) *Schema {
+			out, _ := afterFormat(s, op.Format.Steps)
+			return out
+		})
+	case op.Convert != nil:
+		c.retype(leafPath(base, op.Convert.Path), func(s *Schema) *Schema {
+			out, _ := afterConvert(s, op.Convert)
+			return out
+		})
+	case op.Flags != nil:
+		list, ok := c.leaves[leafPath(base, op.Flags.From)+"[]"]
+		if !ok {
+			return
+		}
+		for _, path := range sortedValues(op.Flags.To) {
+			c.put(leafPath(base, path), held{schema: &Schema{Type: TypeBoolean}, presence: list.presence})
+		}
+	case op.Labels != nil:
+		var p presence
+		found := false
+		for path := range op.Labels.From {
+			if h, ok := c.leaves[leafPath(base, path)]; ok {
+				found, p.required = true, p.required || h.required
+			}
+		}
+		if found {
+			c.put(leafPath(base, op.Labels.To)+"[]", held{schema: labelsSchema(op.Labels).Items, presence: p})
+		}
+	}
+}
+
+// retype replaces the value at leaf, or the items of the list there, with
+// what change makes of its schema, keeping its presence. A value the step
+// does not hold stays absent.
+func (c *coverage) retype(leaf string, change func(*Schema) *Schema) {
+	h, ok := c.leaves[leaf]
+	input := h.schema
+	if !ok {
+		if h, ok = c.leaves[leaf+"[]"]; !ok {
+			return
+		}
+		input = &Schema{Type: TypeArray, Items: h.schema}
+	}
+	out := change(input)
+	c.drop(leaf)
+	if out != nil && out.Type == TypeArray && out.Items != nil {
+		c.leaves[leaf+"[]"] = held{schema: out.Items, models: h.models, presence: h.presence}
+		return
+	}
+	c.leaves[leaf] = held{schema: out, models: h.models, presence: h.presence}
+}
+
+// put writes h at leaf, in place of whatever was there.
+func (c *coverage) put(leaf string, h held) {
+	c.drop(strings.TrimSuffix(leaf, "[]"))
+	c.checkBeneath(leaf)
+	c.leaves[leaf] = h
 }

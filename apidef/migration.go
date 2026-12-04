@@ -79,12 +79,16 @@ func (s StatusOps) For(status string) []*Op {
 
 // Op is one change a step makes. Exactly one of its fields is set.
 type Op struct {
-	Rename  *Move   `json:"rename,omitempty"`
-	Copy    *Move   `json:"copy,omitempty"`
-	Set     *Write  `json:"set,omitempty"`
-	Default *Write  `json:"default,omitempty"`
-	Remove  string  `json:"remove,omitempty"`
-	Each    *EachOp `json:"each,omitempty"`
+	Rename  *Move      `json:"rename,omitempty"`
+	Copy    *Move      `json:"copy,omitempty"`
+	Set     *Write     `json:"set,omitempty"`
+	Default *Write     `json:"default,omitempty"`
+	Remove  string     `json:"remove,omitempty"`
+	Each    *EachOp    `json:"each,omitempty"`
+	Format  *FormatOp  `json:"format,omitempty"`
+	Convert *ConvertOp `json:"convert,omitempty"`
+	Flags   *FlagsOp   `json:"flags,omitempty"`
+	Labels  *LabelsOp  `json:"labels,omitempty"`
 }
 
 // Move names a value's source and destination.
@@ -214,7 +218,7 @@ func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...a
 		}
 		switch {
 		case op == nil || op.kindCount() != 1:
-			fail("%s: an op is exactly one of rename, copy, set, default, remove or each", at)
+			fail("%s: an op is exactly one of rename, copy, set, default, remove, each, format, convert, flags or labels", at)
 		case op.Rename != nil:
 			read(op.Rename.From)
 			write(op.Rename.To)
@@ -243,6 +247,17 @@ func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...a
 				fail("%s: each needs ops", at)
 			}
 			checkOps(side, at+" each", op.Each.Ops, true, fail)
+		default:
+			reads, writes := op.valueOpPaths()
+			for _, p := range reads {
+				read(p)
+			}
+			for _, p := range writes {
+				write(p)
+			}
+			for _, problem := range op.valueOpProblems() {
+				fail("%s: %s", at, problem)
+			}
 		}
 	}
 }
@@ -290,7 +305,8 @@ func isSuccessStatus(status string) bool {
 
 func (op *Op) kindCount() int {
 	n := 0
-	for _, set := range []bool{op.Rename != nil, op.Copy != nil, op.Set != nil, op.Default != nil, op.Remove != "", op.Each != nil} {
+	for _, set := range []bool{op.Rename != nil, op.Copy != nil, op.Set != nil, op.Default != nil, op.Remove != "", op.Each != nil,
+		op.Format != nil, op.Convert != nil, op.Flags != nil, op.Labels != nil} {
 		if set {
 			n++
 		}
@@ -346,6 +362,9 @@ func (op *Op) touchesBody() bool {
 		paths = []string{op.Remove}
 	case op.Each != nil:
 		paths = []string{op.Each.Path}
+	default:
+		reads, writes := op.valueOpPaths()
+		paths = append(reads, writes...)
 	}
 	return slices.ContainsFunc(paths, func(p string) bool { return !strings.HasPrefix(p, "$") })
 }
@@ -435,6 +454,8 @@ func (r *opRun) apply(op *Op, msg message) error {
 			}
 			items[n] = inner["body"]
 		}
+	default:
+		return r.applyValueOp(op, msg)
 	}
 	return nil
 }

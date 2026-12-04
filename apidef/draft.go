@@ -324,6 +324,10 @@ func (c *comparison) same(a, b *Schema, depth int) bool {
 		c.refs[pair] = true
 	}
 	a, b = resolve(a, c.aModels), resolve(b, c.bModels)
+	if a != nil && b != nil && a.Type == TypeEnum && b.Type == TypeString {
+		// Every value of an enum is text.
+		return c.budget.spend(1)
+	}
 	if !c.budget.spend(1) || a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
 		return false
 	}
