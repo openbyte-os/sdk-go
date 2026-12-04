@@ -63,7 +63,9 @@ const (
 // OpenAPI renders a set of revisions, one per operation ID, as an OpenAPI
 // 3.0.3 document. version is the release name, or Latest.
 func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, error) {
-	b := &builder{schemas: object{}, owners: map[string]string{}}
+	// The platform owns Page and Error, so an app model with either name is
+	// published as Name.operationId.
+	b := &builder{schemas: object{}, owners: map[string]string{"Page": "platform", "Error": "platform"}}
 	paths := object{}
 	for _, id := range slices.Sorted(maps.Keys(operations)) {
 		rev := operations[id]
@@ -100,6 +102,9 @@ func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, er
 			},
 		}},
 	}
+	if b.paged {
+		b.schemas["Page"] = pageSchema
+	}
 	return json.Marshal(object{
 		"openapi": "3.0.3",
 		"info":    object{"title": title, "version": version},
@@ -123,6 +128,22 @@ type builder struct {
 	owners  map[string]string // component name → digest of the model it holds
 	names   map[string]string // model name → component name, for the revision being rendered
 	models  map[string]*Schema
+	paged   bool // whether any operation returns a Page
+}
+
+// pageSchema is the pagination envelope every list response extends.
+var pageSchema = object{"type": "object", "required": []string{"hasMore", "nextCursor"}, "properties": object{
+	"hasMore":    object{"type": "boolean", "description": "Whether a further page follows."},
+	"nextCursor": object{"type": "string", "nullable": true, "description": "Pass as cursor to fetch the next page. Null on the last page."},
+}}
+
+// page wraps a list response's items in the Page envelope.
+func (b *builder) page(items object) object {
+	b.paged = true
+	return object{"allOf": []any{
+		object{"$ref": "#/components/schemas/Page"},
+		object{"type": "object", "required": []string{"items"}, "properties": object{"items": items}},
+	}}
 }
 
 // operation renders one revision. Models keep their name as the component
@@ -200,11 +221,7 @@ func (b *builder) operation(id string, rev *Revision) object {
 		if r.Schema != nil {
 			schema := b.schema(r.Schema)
 			if rev.Paginated && status == "200" {
-				schema = object{"type": "object", "required": []string{"items", "hasMore", "nextCursor"}, "properties": object{
-					"items":      schema,
-					"hasMore":    object{"type": "boolean", "description": "Whether a further page follows."},
-					"nextCursor": object{"type": "string", "nullable": true, "description": "Pass as cursor to fetch the next page. Null on the last page."},
-				}}
+				schema = b.page(schema)
 			}
 			response["content"] = object{contentType(r.ContentType): object{"schema": schema}}
 		}

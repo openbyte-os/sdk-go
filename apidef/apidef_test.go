@@ -432,9 +432,8 @@ func TestOpenAPI(t *testing.T) {
 	if !has(create.Parameters, "IdempotencyKey") || !has(create.Parameters, "ApiVersion") {
 		t.Errorf("a write gets the idempotency key: %v", create.Parameters)
 	}
-	page := list.Responses["200"].Content["application/json"].Schema
-	if properties, _ := page["properties"].(map[string]any); properties["items"] == nil || properties["nextCursor"] == nil {
-		t.Errorf("the list is wrapped in the platform envelope: %v", page)
+	if page, _ := list.Responses["200"].Content["application/json"].Schema["allOf"].([]any); len(page) != 2 {
+		t.Errorf("the list is wrapped in the Page envelope: %v", list.Responses["200"])
 	}
 	if _, ok := create.Responses["409"]; !ok || list.Responses["502"].Content == nil {
 		t.Error("standard errors are declared on every operation")
@@ -454,6 +453,94 @@ func TestOpenAPIKeepsDifferingModelsApart(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`"Product":`, `"Product.oldProduct":`, `#/components/schemas/Product.oldProduct`} {
+		if !strings.Contains(string(raw), want) {
+			t.Errorf("missing %s in %s", want, raw)
+		}
+	}
+}
+
+func TestOpenAPIWrapsListsInThePageComponent(t *testing.T) {
+	raw, err := OpenAPI("Catalog API", Latest, map[string]*Revision{"listProducts": listProducts(field("id", TypeID, true))})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Paths      map[string]map[string]struct{ Responses map[string]any }
+		Components struct{ Schemas map[string]any }
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	wantPage := map[string]any{
+		"type": "object", "required": []any{"hasMore", "nextCursor"},
+		"properties": map[string]any{
+			"hasMore":    map[string]any{"type": "boolean", "description": "Whether a further page follows."},
+			"nextCursor": map[string]any{"type": "string", "nullable": true, "description": "Pass as cursor to fetch the next page. Null on the last page."},
+		},
+	}
+	if got, _ := json.Marshal(doc.Components.Schemas["Page"]); string(got) != mustJSON(t, wantPage) {
+		t.Errorf("Page component: %s", got)
+	}
+	wantList := map[string]any{"allOf": []any{
+		map[string]any{"$ref": "#/components/schemas/Page"},
+		map[string]any{"type": "object", "required": []any{"items"}, "properties": map[string]any{
+			"items": map[string]any{"type": "array", "items": map[string]any{"$ref": "#/components/schemas/Product"}},
+		}},
+	}}
+	response := doc.Paths["/api/products"]["get"].Responses["200"]
+	schema := response.(map[string]any)["content"].(map[string]any)["application/json"].(map[string]any)["schema"]
+	if got, _ := json.Marshal(schema); string(got) != mustJSON(t, wantList) {
+		t.Errorf("list response: %s", got)
+	}
+}
+
+func TestOpenAPIOmitsPageWithoutAPaginatedOperation(t *testing.T) {
+	rev := listProducts(field("id", TypeID, true))
+	rev.Paginated = false
+	raw, err := OpenAPI("Catalog API", Latest, map[string]*Revision{"listProducts": rev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), `"Page"`) || strings.Contains(string(raw), "#/components/schemas/Page") {
+		t.Errorf("Page appears without a paginated operation: %s", raw)
+	}
+}
+
+func mustJSON(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestOpenAPIRenamesAppModelsThatTakeAPlatformName(t *testing.T) {
+	rev := listProducts(field("sku", TypeString, true))
+	rev.Models = map[string]*Schema{"Page": rev.Models["Product"], "Error": {Type: TypeObject, Fields: []*Field{field("reason", TypeString, true)}}}
+	rev.Responses["200"].Schema.Items.Ref = "Page"
+	rev.Responses["404"] = &Response{Schema: &Schema{Type: TypeRef, Ref: "Error"}}
+	raw, err := OpenAPI("Catalog API", Latest, map[string]*Revision{"listProducts": rev})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var doc struct {
+		Components struct{ Schemas map[string]map[string]any }
+	}
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		t.Fatal(err)
+	}
+	schemas := doc.Components.Schemas
+	if got, _ := json.Marshal(schemas["Page"]); string(got) != mustJSON(t, pageSchema) {
+		t.Errorf("Page is the platform's: %s", got)
+	}
+	if got, _ := json.Marshal(schemas["Page.listProducts"]["properties"]); string(got) != `{"sku":{"type":"string"}}` {
+		t.Errorf("the app's Page keeps its fields: %s", got)
+	}
+	if got, _ := json.Marshal(schemas["Error.listProducts"]["properties"]); string(got) != `{"reason":{"type":"string"}}` {
+		t.Errorf("the app's Error keeps its fields: %s", got)
+	}
+	for _, want := range []string{`"items":{"items":{"$ref":"#/components/schemas/Page.listProducts"}`, `"$ref":"#/components/schemas/Error.listProducts"`} {
 		if !strings.Contains(string(raw), want) {
 			t.Errorf("missing %s in %s", want, raw)
 		}
