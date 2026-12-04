@@ -44,7 +44,13 @@ func reservedHeader(name string) bool {
 func IsWrite(method string) bool { return method != http.MethodGet }
 
 // Validate reports everything wrong with the Document, joined into one error.
-func (d *Document) Validate() error {
+func (d *Document) Validate() error { return d.validate(false) }
+
+// ValidateLatest reports everything wrong with the Document as an app serves
+// it: one undated revision per operation, which the platform dates on pull.
+func (d *Document) ValidateLatest() error { return d.validate(true) }
+
+func (d *Document) validate(latest bool) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if d.Format != Format {
@@ -69,10 +75,17 @@ func (d *Document) Validate() error {
 		if len(op.Revisions) == 0 {
 			continue
 		}
+		if latest {
+			for _, problem := range latestProblems(op) {
+				fail("%s: %s", id, problem)
+			}
+		}
 		var previous Date
 		for _, rev := range op.Revisions {
 			at := fmt.Sprintf("%s@%s", id, rev.Since)
-			if !rev.Since.Valid() {
+			if latest {
+				at = id
+			} else if !rev.Since.Valid() {
 				fail("%s: since must be a YYYY-MM-DD date", at)
 			} else if rev.Since <= previous {
 				fail("%s: revisions must be in date order, one per day", at)
@@ -101,6 +114,26 @@ func (d *Document) Validate() error {
 		}
 	}
 	return errors.Join(errs...)
+}
+
+// latestProblems lists how an operation differs from the latest form: a single
+// live revision with no since and no deprecated.since.
+func latestProblems(op *Operation) []string {
+	if len(op.Revisions) != 1 {
+		return []string{"the latest form has exactly one revision"}
+	}
+	var out []string
+	rev := op.Revisions[0]
+	if rev.Since != "" {
+		out = append(out, "the latest form has no since; the platform dates it")
+	}
+	if rev.Deprecated != nil && rev.Deprecated.Since != "" {
+		out = append(out, "the latest form has no deprecated.since; the platform dates it")
+	}
+	if rev.Removed {
+		out = append(out, "the latest form leaves a removed operation out")
+	}
+	return out
 }
 
 // Validate reports everything wrong with one revision.

@@ -158,26 +158,14 @@ func Stamp(src *Source, doc *Document, today Date) (map[string]Diff, error) {
 		doc.Format = Format
 	}
 	out := map[string]Diff{}
-	doc.App = nil
-	for name, endpoint := range src.App {
-		endpoint = clone(endpoint)
-		models, err := usedModels(endpoint, src.Models)
-		if err != nil {
-			return nil, fmt.Errorf("app %s: %w", name, err)
-		}
-		endpoint.Models = models
-		if doc.App == nil {
-			doc.App = map[string]*Contract{}
-		}
-		doc.App[name] = endpoint
+	if err := doc.copyApp(src); err != nil {
+		return nil, err
 	}
 	for _, id := range slices.Sorted(maps.Keys(src.Operations)) {
-		draft := src.Operations[id].Clone()
-		models, err := usedModels(&draft.Contract, src.Models)
+		draft, err := src.revision(id)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %w", id, err)
+			return nil, err
 		}
-		draft.Models = models
 		if draft.Draft {
 			doc.SaveDraft(id, draft)
 			continue
@@ -212,6 +200,60 @@ func Stamp(src *Source, doc *Document, today Date) (map[string]Diff, error) {
 		}
 	}
 	return out, nil
+}
+
+// LatestOf builds the latest form of an authoring Source: each operation's
+// shape as its one undated revision, with the models it uses copied in.
+func LatestOf(src *Source) (*Document, error) {
+	doc := &Document{Format: Format, Operations: map[string]*Operation{}}
+	if err := doc.copyApp(src); err != nil {
+		return nil, err
+	}
+	for _, id := range slices.Sorted(maps.Keys(src.Operations)) {
+		rev, err := src.revision(id)
+		if err != nil {
+			return nil, err
+		}
+		if rev.Draft {
+			doc.SaveDraft(id, rev)
+			continue
+		}
+		doc.Operations[id] = &Operation{Revisions: []*Revision{rev}}
+	}
+	if err := doc.ValidateLatest(); err != nil {
+		return nil, err
+	}
+	return doc, nil
+}
+
+// copyApp replaces the Document's app endpoints with the source's, each with
+// the models it uses copied in.
+func (d *Document) copyApp(src *Source) error {
+	d.App = nil
+	for name, endpoint := range src.App {
+		endpoint = clone(endpoint)
+		models, err := usedModels(endpoint, src.Models)
+		if err != nil {
+			return fmt.Errorf("app %s: %w", name, err)
+		}
+		endpoint.Models = models
+		if d.App == nil {
+			d.App = map[string]*Contract{}
+		}
+		d.App[name] = endpoint
+	}
+	return nil
+}
+
+// revision returns a copy of operation id with the models it uses copied in.
+func (s *Source) revision(id string) (*Revision, error) {
+	rev := s.Operations[id].Clone()
+	models, err := usedModels(&rev.Contract, s.Models)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", id, err)
+	}
+	rev.Models = models
+	return rev, nil
 }
 
 // usedModels returns the models the contract refers to, directly or through

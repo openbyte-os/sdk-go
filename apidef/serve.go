@@ -9,16 +9,36 @@ import (
 	"time"
 )
 
-// Parse decodes and validates a Document.
+// Parse decodes and validates a Document in either form: the latest form when
+// no revision has a since (see ValidateLatest), and the dated form otherwise
+// (see Validate).
 func Parse(raw []byte) (*Document, error) {
 	doc := &Document{}
 	if err := json.Unmarshal(raw, doc); err != nil {
 		return nil, fmt.Errorf("api definition: %w", err)
 	}
-	if err := doc.Validate(); err != nil {
+	validate := doc.Validate
+	if !doc.dated() {
+		validate = doc.ValidateLatest
+	}
+	if err := validate(); err != nil {
 		return nil, fmt.Errorf("api definition: %w", err)
 	}
 	return doc, nil
+}
+
+func (d *Document) dated() bool {
+	for _, op := range d.Operations {
+		if op == nil {
+			continue
+		}
+		for _, rev := range op.Revisions {
+			if rev.Since != "" {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // Served is what an app returns from app.PathAPI.
