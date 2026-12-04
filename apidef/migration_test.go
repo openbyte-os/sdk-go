@@ -596,3 +596,13 @@ func TestAWriteBeneathAValueThatIsNotAnObjectIsAProblem(t *testing.T) {
 		}
 	}
 }
+
+func TestASetObjectCoversTheFieldsBeneathIt(t *testing.T) {
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/notes", "responses": {"204": {}}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "POST", "path": "/notes",
+	  "body": {"required": true, "type": "object", "fields": [{"name": "a", "type": "object", "required": true, "fields": [{"name": "b", "type": "string", "required": true}]}]},
+	  "responses": {"204": {}}}`)
+	if problems := CheckMigration(older, next, parseStep(t, `{"upgradeRequest": [{"set": {"path": "a", "value": {"b": "x"}}}]}`)); len(problems) != 0 {
+		t.Fatal(problems)
+	}
+}
