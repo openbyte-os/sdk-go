@@ -119,7 +119,7 @@ func (d *Document) validate(latest bool) error {
 }
 
 // latestProblems lists how an operation differs from the latest form: a single
-// live revision with no since and no deprecated.since.
+// live revision with no since and no deprecation dated anywhere.
 func latestProblems(op *Operation) []string {
 	if len(op.Revisions) != 1 {
 		return []string{"the latest form has exactly one revision"}
@@ -129,13 +129,41 @@ func latestProblems(op *Operation) []string {
 	if rev.Since != "" {
 		out = append(out, "the latest form has no since; the platform dates it")
 	}
-	if rev.Deprecated != nil && rev.Deprecated.Since != "" {
-		out = append(out, "the latest form has no deprecated.since; the platform dates it")
+	for _, where := range datedDeprecations(rev) {
+		out = append(out, "the latest form has no deprecated.since ("+where+"); the platform dates it")
 	}
 	if rev.Removed {
 		out = append(out, "the latest form leaves a removed operation out")
 	}
 	return out
+}
+
+// datedDeprecations names each place in the revision whose deprecation has a
+// since: the route, a param, the body, a response, a model or an enum value.
+func datedDeprecations(rev *Revision) []string {
+	var out []string
+	add := func(where string, d *Deprecation) {
+		if d != nil && d.Since != "" {
+			out = append(out, where)
+		}
+	}
+	add("route", rev.Deprecated)
+	check := func(where string, s *Schema) {
+		walk(s, func(n *Schema) {
+			add(where, n.Deprecated)
+			for _, v := range n.Enum {
+				if v != nil {
+					add(where+" enum "+v.Value, v.Deprecated)
+				}
+			}
+		})
+	}
+	rev.schemas(check)
+	for name, model := range rev.Models {
+		check("model "+name, model)
+	}
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // Validate reports everything wrong with one revision.

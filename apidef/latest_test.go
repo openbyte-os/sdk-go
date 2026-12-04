@@ -73,6 +73,67 @@ func TestParseRefusesAnythingOutsideBothForms(t *testing.T) {
 	}
 }
 
+func TestValidateLatestRefusesADeprecationDatedAnywhere(t *testing.T) {
+	dated := func() *Deprecation { return &Deprecation{Since: "2026-11-02", Note: "use pong"} }
+	for where, deprecate := range map[string]func(*Revision){
+		"route": func(r *Revision) { r.Deprecated = dated() },
+		"query.mode": func(r *Revision) {
+			r.Params = []*Param{{Name: "mode", In: InQuery, Schema: Schema{Type: TypeString, Deprecated: dated()}}}
+		},
+		"body": func(r *Revision) {
+			r.Method = "POST"
+			r.Body = &Body{Schema: Schema{Type: TypeObject, Fields: []*Field{{Name: "note", Schema: Schema{Type: TypeString, Deprecated: dated()}}}}}
+		},
+		"response.200": func(r *Revision) {
+			r.Responses = map[string]*Response{"200": {Schema: &Schema{Type: TypeArray, Items: &Schema{Type: TypeString, Deprecated: dated()}}}}
+		},
+		"model Pong": func(r *Revision) {
+			r.Responses = map[string]*Response{"200": {Schema: &Schema{Type: TypeRef, Ref: "Pong"}}}
+			r.Models = map[string]*Schema{"Pong": {Type: TypeObject, Fields: []*Field{{Name: "id", Schema: Schema{Type: TypeID, Deprecated: dated()}}}}}
+		},
+		"model Pong enum slow": func(r *Revision) {
+			r.Responses = map[string]*Response{"200": {Schema: &Schema{Type: TypeRef, Ref: "Pong"}}}
+			r.Models = map[string]*Schema{"Pong": {Type: TypeEnum, Enum: []*EnumValue{{Value: "fast"}, {Value: "slow", Deprecated: dated()}}}}
+		},
+	} {
+		t.Run(where, func(t *testing.T) {
+			rev := pingRevision("")
+			deprecate(rev)
+			want := "deprecated.since (" + where + ")"
+			if err := documentOf(rev).ValidateLatest(); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("got %v, want %q", err, want)
+			}
+			undated := rev.Clone()
+			if err := documentOf(undatedDeprecations(undated)).ValidateLatest(); err != nil {
+				t.Fatalf("with the deprecation undated: %v", err)
+			}
+		})
+	}
+}
+
+// undatedDeprecations clears the since of every deprecation in the revision.
+func undatedDeprecations(rev *Revision) *Revision {
+	undate := func(d *Deprecation) {
+		if d != nil {
+			d.Since = ""
+		}
+	}
+	undate(rev.Deprecated)
+	visit := func(_ string, s *Schema) {
+		walk(s, func(n *Schema) {
+			undate(n.Deprecated)
+			for _, v := range n.Enum {
+				undate(v.Deprecated)
+			}
+		})
+	}
+	rev.schemas(visit)
+	for name, model := range rev.Models {
+		visit(name, model)
+	}
+	return rev
+}
+
 func TestValidateRefusesTheLatestForm(t *testing.T) {
 	if err := documentOf(pingRevision("")).Validate(); err == nil || !strings.Contains(err.Error(), "since must be a YYYY-MM-DD date") {
 		t.Fatalf("got %v", err)
