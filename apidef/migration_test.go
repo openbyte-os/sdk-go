@@ -1,0 +1,394 @@
+package apidef
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func parseStep(t *testing.T, raw string) *Migration {
+	t.Helper()
+	m, err := ParseMigration([]byte(raw))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func runOps(t *testing.T, ops string, msg message) message {
+	t.Helper()
+	var list []*Op
+	if err := json.Unmarshal([]byte(ops), &list); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(list, msg); err != nil {
+		t.Fatal(err)
+	}
+	return msg
+}
+
+func jsonOf(t *testing.T, v any) string {
+	t.Helper()
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(raw)
+}
+
+func TestOpsChangeOnlyWhatTheyName(t *testing.T) {
+	body := map[string]any{"user": map[string]any{"fullName": "Ann", "legacyId": "u1"}, "items": []any{map[string]any{"qty": 2}}, "keep": true}
+	msg := runOps(t, `[
+	  {"rename": {"from": "user.fullName", "to": "user.name"}},
+	  {"copy": {"from": "user.name", "to": "display"}},
+	  {"default": {"path": "settings.theme", "value": "light"}},
+	  {"default": {"path": "keep", "value": false}},
+	  {"set": {"path": "version", "value": 2}},
+	  {"remove": "user.legacyId"},
+	  {"each": {"path": "items", "ops": [{"rename": {"from": "qty", "to": "quantity"}}]}},
+	  {"rename": {"from": "$query.mode", "to": "$query.view"}},
+	  {"copy": {"from": "$header.X-Plan", "to": "plan"}}
+	]`, message{"body": body, "$query": map[string]any{"mode": "full"}, "$header": map[string]any{"x-plan": "pro"}})
+	want := `{"$header":{"x-plan":"pro"},"$query":{"view":"full"},"body":{"display":"Ann","items":[{"quantity":2}],"keep":true,"plan":"pro","settings":{"theme":"light"},"user":{"name":"Ann"},"version":2}}`
+	if got := jsonOf(t, msg); got != want {
+		t.Fatalf("got  %s\nwant %s", got, want)
+	}
+}
+
+func TestOpsOnAListBodyRunOnEachItem(t *testing.T) {
+	msg := runOps(t, `[{"rename": {"from": "qty", "to": "quantity"}}, {"set": {"path": "$nextCursor", "value": "c2"}}]`,
+		message{"body": []any{map[string]any{"qty": 1}, map[string]any{"qty": 2}}, "$nextCursor": "c1"})
+	if got := jsonOf(t, msg); got != `{"$nextCursor":"c2","body":[{"quantity":1},{"quantity":2}]}` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestOpsOnAbsentValuesDoNothing(t *testing.T) {
+	msg := runOps(t, `[{"rename": {"from": "a", "to": "b"}}, {"copy": {"from": "c", "to": "d"}}, {"remove": "e.f"}, {"each": {"path": "g", "ops": [{"remove": "h"}]}}]`, message{"body": map[string]any{"x": 1}})
+	if got := jsonOf(t, msg); got != `{"body":{"x":1}}` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+func TestOpsRefuseToWriteThroughAValue(t *testing.T) {
+	var list []*Op
+	_ = json.Unmarshal([]byte(`[{"set": {"path": "a.b", "value": 1}}]`), &list)
+	if err := run(list, message{"body": map[string]any{"a": "text"}}); err == nil || !strings.Contains(err.Error(), "a is not an object") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestParseMigrationIsStrict(t *testing.T) {
+	for name, raw := range map[string]string{
+		"step key":     `{"upgradeRequest": [], "to": "2026-01"}`,
+		"op key":       `{"upgradeRequest": [{"move": {"from": "a", "to": "b"}}]}`,
+		"op arg":       `{"upgradeRequest": [{"rename": {"from": "a", "to": "b", "when": "x"}}]}`,
+		"response arg": `{"downgradeResponse": [{"set": {"path": "a", "value": 1, "cel": "x"}}]}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			if _, err := ParseMigration([]byte(raw)); err == nil {
+				t.Fatal("parsed")
+			}
+		})
+	}
+}
+
+func TestDowngradeResponseIsAListOrKeyedByStatus(t *testing.T) {
+	list := parseStep(t, `{"downgradeResponse": [{"remove": "a"}]}`)
+	if len(list.DowngradeResponse.For("201")) != 1 || jsonOf(t, list) != `{"downgradeResponse":[{"remove":"a"}]}` {
+		t.Fatalf("a bare list: %s", jsonOf(t, list))
+	}
+	keyed := parseStep(t, `{"downgradeResponse": {"200": [{"remove": "a"}]}}`)
+	if len(keyed.DowngradeResponse.For("200")) != 1 || keyed.DowngradeResponse.For("201") != nil {
+		t.Fatalf("keyed: %s", jsonOf(t, keyed))
+	}
+}
+
+func TestMigrationProblems(t *testing.T) {
+	for want, raw := range map[string]string{
+		"exactly one of":              `{"upgradeRequest": [{"remove": "a", "rename": {"from": "b", "to": "c"}}]}`,
+		"no op at all":                `{"upgradeRequest": [{}]}`,
+		"reads a.x, which an earlier": `{"upgradeRequest": [{"rename": {"from": "a", "to": "b"}}, {"copy": {"from": "a.x", "to": "c"}}]}`,
+		"reads d, which an earlier":   `{"downgradeResponse": [{"remove": "d"}, {"each": {"path": "d", "ops": [{"remove": "x"}]}}]}`,
+		"relative to the item":        `{"upgradeRequest": [{"each": {"path": "a", "ops": [{"remove": "$query.x"}]}}]}`,
+		"reads and writes $header":    `{"downgradeResponse": [{"remove": "$query.x"}]}`,
+		"is not a path":               `{"upgradeRequest": [{"remove": "a[].b"}]}`,
+		"keyed by a success status":   `{"downgradeResponse": {"404": [{"remove": "a"}]}}`,
+		"value must be JSON":          `{"upgradeRequest": [{"set": {"path": "a", "value": {}}}]}`,
+		"each needs ops":              `{"upgradeRequest": [{"each": {"path": "a", "ops": []}}]}`,
+		"each test has its own name":  `{"tests": [{"name": "a"}, {"name": "a"}]}`,
+	} {
+		t.Run(want, func(t *testing.T) {
+			m := parseStep(t, raw)
+			if want == "value must be JSON" {
+				m.UpgradeRequest[0].Set.Value = json.RawMessage(`{`)
+			}
+			if want == "no op at all" {
+				want = "exactly one of"
+			}
+			if problems := strings.Join(m.Problems(), "; "); !strings.Contains(problems, want) {
+				t.Fatalf("got %q, want %q", problems, want)
+			}
+		})
+	}
+	written := parseStep(t, `{"upgradeRequest": [{"remove": "a"}, {"set": {"path": "a", "value": 1}}, {"copy": {"from": "a", "to": "b"}}]}`)
+	if problems := written.Problems(); len(problems) != 0 {
+		t.Fatalf("a path written again may be read: %v", problems)
+	}
+}
+
+const (
+	getOfferNext = `{
+	  "since": "2026-12-01", "method": "GET", "path": "/offers/{offerId}",
+	  "params": [{"name": "offerId", "in": "path", "required": true, "type": "string"}, {"name": "view", "in": "query", "type": "string"}],
+	  "responses": {"200": {"schema": {"type": "object", "fields": [
+	    {"name": "name", "type": "string", "required": true},
+	    {"name": "discount", "type": "object", "required": true, "fields": [{"name": "amount", "type": "number", "required": true}, {"name": "type", "type": "string", "required": true}]}
+	  ]}}},
+	  "errors": [{"code": "offer_expired", "status": 410}, {"code": "offer_not_found", "status": 404}],
+	  "mapping": {
+	    "calls": [{"name": "app", "method": "GET", "path": "/items/{id}", "send": [{"to": "path.id", "from": "path.offerId"}, {"to": "query.view", "from": "query.view"}]}],
+	    "response": {"200": [{"to": "body.name", "from": "app.body.name"}, {"to": "body.discount", "from": "app.body.discount"}]},
+	    "errors": [{"status": 410, "code": "offer_expired"}, {"status": 404, "code": "offer_not_found"}]
+	  }
+	}`
+	getOfferOlder = `{
+	  "since": "2026-10-01", "method": "GET", "path": "/offers/{offerId}",
+	  "params": [{"name": "offerId", "in": "path", "required": true, "type": "string"}, {"name": "mode", "in": "query", "type": "string"}],
+	  "responses": {"200": {"schema": {"type": "object", "fields": [
+	    {"name": "name", "type": "string", "required": true},
+	    {"name": "discount", "type": "number", "required": true}
+	  ]}}},
+	  "errors": [{"code": "offer_invalid", "status": 422, "description": "The offer cannot be used."}, {"code": "offer_not_found", "status": 404}]
+	}`
+	getOfferStep = `{
+	  "upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}],
+	  "downgradeResponse": [{"rename": {"from": "discount.amount", "to": "discount"}}],
+	  "errors": {"offer_expired": "offer_invalid"},
+	  "tests": [{
+	    "name": "Old discount shape",
+	    "request": {"path": {"offerId": "of_1"}, "query": {"mode": ["full"]}},
+	    "upgraded": {"path": {"offerId": "of_1"}, "query": {"view": ["full"]}},
+	    "next": {"status": 200, "body": {"name": "Spring", "discount": {"amount": 10, "type": "percent"}}},
+	    "expect": {"status": 200, "body": {"name": "Spring", "discount": 10}}
+	  }, {
+	    "name": "Expired",
+	    "request": {"path": {"offerId": "of_1"}},
+	    "next": {"status": 410, "body": {"error": {"code": "offer_expired"}}},
+	    "expect": {"status": 422, "body": {"error": {"code": "offer_invalid"}}}
+	  }]
+	}`
+)
+
+// getOffer is an operation whose older shape migrates into the next.
+func getOffer(t *testing.T) (*Operation, *Revision, *Revision) {
+	t.Helper()
+	next := parseRevision(t, getOfferNext)
+	older := &Revision{}
+	if err := json.Unmarshal([]byte(getOfferOlder), older); err != nil {
+		t.Fatal(err)
+	}
+	older.Mapping = &Mapping{ConvertTo: next.Since, Migrate: parseStep(t, getOfferStep)}
+	op := &Operation{Revisions: []*Revision{older, next}}
+	doc := &Document{Format: Format, Operations: map[string]*Operation{"getOffer": op}}
+	if err := doc.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	return op, older, next
+}
+
+func TestExecuteServesAnOlderShapeThroughItsMigration(t *testing.T) {
+	op, older, _ := getOffer(t)
+	status, reply := 200, `{"name": "Spring", "discount": {"amount": 10, "type": "percent"}}`
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(status, reply) }}
+	in := &Request{Path: map[string]string{"offerId": "of_1"}, Query: url.Values{"mode": {"full"}}}
+	res, err := Execute(context.Background(), op, older, in, backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := backend.calls[0].Query.Encode(); got != "view=full" {
+		t.Fatalf("the app was asked %s", got)
+	}
+	if res.Status != 200 || string(res.Body) != `{"discount":10,"name":"Spring"}` {
+		t.Fatalf("response was %d %s", res.Status, res.Body)
+	}
+
+	status = 410
+	_, err = Execute(context.Background(), op, older, in, backend, nil)
+	if e := publicError(t, err); e.Code != "offer_invalid" || e.Status != 422 || e.Message != "The offer cannot be used." {
+		t.Fatalf("a renamed error became %+v", e)
+	}
+	status = 404
+	_, err = Execute(context.Background(), op, older, in, backend, nil)
+	if e := publicError(t, err); e.Code != "offer_not_found" {
+		t.Fatalf("a shared error became %+v", e)
+	}
+
+	status, reply = 200, `{"name": "Spring", "discount": {"type": "percent"}}`
+	_, err = Execute(context.Background(), op, older, in, backend, nil)
+	if e := publicError(t, err); e.Code != CodeUpstreamError {
+		t.Fatalf("a response the older shape does not promise became %+v", e)
+	}
+}
+
+func TestExecuteChecksTheUpgradedRequestAgainstTheNextShape(t *testing.T) {
+	op, older, _ := getOffer(t)
+	older.Mapping.Migrate.UpgradeRequest = []*Op{{Remove: "$path.offerId"}}
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(200, `{}`) }}
+	_, err := Execute(context.Background(), op, older, &Request{Path: map[string]string{"offerId": "of_1"}}, backend, nil)
+	if e := publicError(t, err); e.Code != CodeUpstreamError || !strings.Contains(e.Detail, "path.offerId: is required") || len(backend.calls) != 0 {
+		t.Fatalf("got %+v after %d calls", e, len(backend.calls))
+	}
+}
+
+func TestExecuteMigratesEachItemOfAPage(t *testing.T) {
+	next := parseRevision(t, `{
+	  "since": "2026-12-01", "method": "GET", "path": "/lines", "paginated": true,
+	  "responses": {"200": {"schema": {"type": "array", "items": {"type": "object", "fields": [{"name": "quantity", "type": "integer", "required": true}]}}}},
+	  "mapping": {
+	    "calls": [{"name": "app", "method": "GET", "path": "/lines"}],
+	    "response": {"200": [{"to": "body[].quantity", "from": "app.body.items[].qty"}, {"to": "nextCursor", "from": "app.body.next"}]}
+	  }
+	}`)
+	older := parseRevision(t, `{
+	  "since": "2026-10-01", "method": "GET", "path": "/lines", "paginated": true,
+	  "responses": {"200": {"schema": {"type": "array", "items": {"type": "object", "fields": [{"name": "qty", "type": "integer", "required": true}]}}}},
+	  "mapping": {"convertTo": "2026-12-01", "migrate": {"downgradeResponse": [{"rename": {"from": "quantity", "to": "qty"}}]}}
+	}`)
+	op := &Operation{Revisions: []*Revision{older, next}}
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply {
+		return jsonReply(200, `{"items": [{"qty": 1}, {"qty": 2}], "next": "c2"}`)
+	}}
+	res, err := Execute(context.Background(), op, older, &Request{}, backend, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(res.Body) != `{"hasMore":true,"items":[{"qty":1},{"qty":2}],"nextCursor":"c2"}` {
+		t.Fatalf("got %s", res.Body)
+	}
+	if problems := CheckMigration(older, next, older.Mapping.Migrate); len(problems) != 0 {
+		t.Fatalf("a page's items are checked as items: %v", problems)
+	}
+}
+
+func TestCheckMigrationAgainstBothShapes(t *testing.T) {
+	_, older, next := getOffer(t)
+	if problems := CheckMigration(older, next, older.Mapping.Migrate); len(problems) != 0 {
+		t.Fatalf("the step is sound: %v", problems)
+	}
+	for want, raw := range map[string]string{
+		"$query.missing is not in the shape it reads from": `{"upgradeRequest": [{"rename": {"from": "$query.missing", "to": "$query.view"}}]}`,
+		"$query.mode is not in the shape it writes to":     `{"upgradeRequest": [{"copy": {"from": "$query.mode", "to": "$query.mode"}}]}`,
+		"discount.kind is not in the shape it reads from":  `{"downgradeResponse": [{"remove": "discount.kind"}]}`,
+		"the value does not fit":                           `{"downgradeResponse": [{"set": {"path": "discount", "value": "ten"}}]}`,
+		"each needs a list at name":                        `{"downgradeResponse": [{"each": {"path": "name", "ops": [{"remove": "x"}]}}]}`,
+		"201: not a response of the older shape":           `{"downgradeResponse": {"201": [{"remove": "name"}]}}`,
+		"gone is not an error code of the next shape":      `{"errors": {"gone": "offer_invalid"}}`,
+		"nope is not an error code of the older shape":     `{"errors": {"offer_expired": "nope"}}`,
+	} {
+		t.Run(want, func(t *testing.T) {
+			if problems := strings.Join(CheckMigration(older, next, parseStep(t, raw)), "; "); !strings.Contains(problems, want) {
+				t.Fatalf("got %q, want %q", problems, want)
+			}
+		})
+	}
+	setQuery := parseStep(t, `{"upgradeRequest": [{"set": {"path": "$query.view", "value": "full"}}], "downgradeResponse": [{"set": {"path": "discount", "value": 5}}]}`)
+	if problems := CheckMigration(older, next, setQuery); len(problems) != 0 {
+		t.Fatalf("values that fit: %v", problems)
+	}
+}
+
+func TestMigrationTestsRunWithAndWithoutTheShapes(t *testing.T) {
+	_, older, next := getOffer(t)
+	step := older.Mapping.Migrate
+	for name, results := range map[string][]TestResult{"with shapes": step.RunTests(older, next), "ops only": step.RunTests(nil, nil)} {
+		for _, result := range results {
+			if !result.Passed() {
+				t.Errorf("%s: %s: %v", name, result.Name, result.Problems)
+			}
+		}
+	}
+
+	step.Tests[0].Expect.Body = json.RawMessage(`{"name": "Spring", "discount": 11}`)
+	step.Tests[0].Upgraded.Query = map[string][]string{"view": {"summary"}}
+	step.Tests[1].Next.Body = json.RawMessage(`{"error": {"code": "offer_gone"}}`)
+	results := step.RunTests(older, next)
+	if got := strings.Join(results[0].Problems, "; "); !strings.Contains(got, "body ") || !strings.Contains(got, "upgraded query view") {
+		t.Fatalf("a failing case passed: %q", got)
+	}
+	if got := strings.Join(results[1].Problems, "; "); !strings.Contains(got, "offer_gone is not one the older shape declares") {
+		t.Fatalf("an undeclared error passed: %q", got)
+	}
+
+	step.Tests = []MigrationTest{{Name: "Bad shape", Request: TestMessage{Path: map[string]string{"offerId": "of_1"}}, Next: TestMessage{Body: json.RawMessage(`{"name": "Spring", "discount": {"type": "percent"}}`)}}}
+	if got := strings.Join(step.RunTests(older, next)[0].Problems, "; "); !strings.Contains(got, "does not match the older shape") {
+		t.Fatalf("a response outside the older shape passed: %q", got)
+	}
+	if got := step.RunTests(nil, nil)[0]; !got.Passed() {
+		t.Fatalf("without shapes only the ops run: %v", got.Problems)
+	}
+}
+
+func TestOlderRevisionTestsRunThroughItsMigration(t *testing.T) {
+	op, older, _ := getOffer(t)
+	older.Tests = []Test{{
+		Name:    "Old discount shape",
+		Request: TestMessage{Path: map[string]string{"offerId": "of_1"}},
+		Calls:   []TestExchange{{Call: "app", Reply: TestMessage{Status: 200, Body: json.RawMessage(`{"name": "Spring", "discount": {"amount": 10, "type": "percent"}}`)}}},
+		Expect:  TestMessage{Status: http.StatusOK, Body: json.RawMessage(`{"name": "Spring", "discount": 10}`)},
+	}}
+	for _, result := range older.RunTests(context.Background(), op, nil) {
+		if !result.Passed() {
+			t.Fatalf("%s: %v", result.Name, result.Problems)
+		}
+	}
+}
+
+func TestMigrationsAreServedWithTheLatestFormOnly(t *testing.T) {
+	step := parseStep(t, `{"downgradeResponse": [{"remove": "a"}]}`)
+	latest := documentOf(pingRevision(""))
+	latest.Operations["ping"].Migrations = map[string]*Migration{"2026-11": step}
+	if err := latest.ValidateLatest(); err != nil {
+		t.Fatal(err)
+	}
+	latest.Operations["ping"].Migrations["2026-13"] = step
+	if err := latest.ValidateLatest(); err == nil || !strings.Contains(err.Error(), `migration from "2026-13"`) {
+		t.Fatalf("got %v", err)
+	}
+	dated := documentOf(pingRevision("2026-11-02"))
+	dated.Operations["ping"].Migrations = map[string]*Migration{"2026-11": step}
+	if err := dated.Validate(); err == nil || !strings.Contains(err.Error(), "migrations are served with the latest form") {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestValidateRefusesAMigrateBesideRules(t *testing.T) {
+	_, older, _ := getOffer(t)
+	older.Mapping.Response = map[string][]*Rule{"200": {{To: "body.name", From: "response.body.name"}}}
+	older.Mapping.Migrate.Errors = map[string]string{"offer_expired": "nope"}
+	problems := strings.Join(older.problems(), "; ")
+	for _, want := range []string{"in place of request and response rules", `to "nope", which is not a declared error code`} {
+		if !strings.Contains(problems, want) {
+			t.Errorf("got %q, want %q", problems, want)
+		}
+	}
+}
+
+func TestLatestOfCarriesMigrations(t *testing.T) {
+	ping := pingRevision("")
+	step := parseStep(t, `{"downgradeResponse": [{"remove": "a"}]}`)
+	doc, err := LatestOf(&Source{Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"ping": {"2026-11": step}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc.Operations["ping"].Migrations["2026-11"] == nil {
+		t.Fatal("the migration is not served")
+	}
+	_, err = LatestOf(&Source{Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"pong": {"2026-11": step}}})
+	if err == nil || !strings.Contains(err.Error(), "pong, which is not a live operation") {
+		t.Fatalf("got %v", err)
+	}
+}

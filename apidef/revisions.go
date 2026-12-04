@@ -218,7 +218,12 @@ func LatestOf(src *Source) (*Document, error) {
 			doc.SaveDraft(id, rev)
 			continue
 		}
-		doc.Operations[id] = &Operation{Revisions: []*Revision{rev}}
+		doc.Operations[id] = &Operation{Revisions: []*Revision{rev}, Migrations: maps.Clone(src.Migrations[id])}
+	}
+	for _, id := range slices.Sorted(maps.Keys(src.Migrations)) {
+		if doc.Operations[id] == nil {
+			return nil, fmt.Errorf("migrations name %s, which is not a live operation", id)
+		}
 	}
 	if err := doc.ValidateLatest(); err != nil {
 		return nil, err

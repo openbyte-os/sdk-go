@@ -57,6 +57,11 @@ type Operation struct {
 	// Draft is the next shape while it is being prepared. Callers cannot see
 	// or use it: it joins latest when it is made live.
 	Draft *Revision `json:"draft,omitempty"`
+	// Migrations are the steps that serve older releases through the next
+	// shape, keyed by the release (YYYY-MM) each migrates from. An app serves
+	// them with the latest form; the platform attaches each to the revision
+	// that release holds, as its Mapping.Migrate.
+	Migrations map[string]*Migration `json:"migrations,omitempty"`
 }
 
 // Latest returns the newest revision, or nil for an operation without one.
@@ -118,6 +123,9 @@ type Source struct {
 	Operations map[string]*Revision `json:"operations,omitempty"`
 	// App describes the app's own API, which a public API can be made from.
 	App map[string]*Contract `json:"app,omitempty"`
+	// Migrations are each operation's steps to older releases, keyed by
+	// operation and then by the release each migrates from.
+	Migrations map[string]map[string]*Migration `json:"migrations,omitempty"`
 }
 
 // Clone returns a deep copy.

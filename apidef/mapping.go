@@ -42,6 +42,9 @@ type Mapping struct {
 	// calls. See transformer.RunHooks.
 	Hooks string `json:"hooks,omitempty"`
 
+	// Migrate is the step that serves this shape through the ConvertTo
+	// revision, in place of Request and Response rules.
+	Migrate *Migration `json:"migrate,omitempty"`
 	// Request builds the later revision's request when ConvertTo is set.
 	Request []*Rule `json:"request,omitempty"`
 	// Calls run in order.

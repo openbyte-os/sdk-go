@@ -299,6 +299,9 @@ func (x *execution) serveRules(rev *Revision, roots map[string]any, depth int) (
 		if later == nil {
 			return nil, upstream("mapping converts to revision %s, which does not exist", m.ConvertTo)
 		}
+		if m.Migrate != nil {
+			return x.migrate(rev, later, roots, depth)
+		}
 		built := map[string]any{}
 		if err := applyRules(m.Request, sources, built, requestRoots); err != nil {
 			return nil, upstream("request conversion: %v", err)
@@ -373,6 +376,39 @@ func (x *execution) serveRules(rev *Revision, roots map[string]any, depth int) (
 		return nil, upstream("response %s: %v", key, err)
 	}
 	return rev.outcome(status, built)
+}
+
+// migrate serves rev through later by its migration step: the request is
+// upgraded and checked against later, and later's response is downgraded and
+// checked against rev.
+func (x *execution) migrate(rev, later *Revision, roots map[string]any, depth int) (*outcome, error) {
+	step := rev.Mapping.Migrate
+	given, err := step.upgrade(roots)
+	if err != nil {
+		return nil, upstream("upgrading the request to revision %s: %v", later.Since, err)
+	}
+	k := &checker{models: later.Models, strip: true}
+	next := later.inputs(given, k)
+	if len(k.problems) > 0 {
+		return nil, upstream("upgraded request does not match revision %s: %s", later.Since, k.summary())
+	}
+	next["context"] = roots["context"]
+	out, err := x.serve(later, next, depth+1)
+	if err != nil {
+		var public *Error
+		if !errors.As(err, &public) || public.Code == CodeUpstreamError || public.Code == CodeUnavailable {
+			return nil, err
+		}
+		if older := step.renamed(rev, public); older != nil {
+			return nil, older
+		}
+		return nil, upstream("revision %s failed with an error this revision does not declare: %v", later.Since, err)
+	}
+	built, err := step.downgrade(out)
+	if err != nil {
+		return nil, upstream("downgrading the response of revision %s: %v", later.Since, err)
+	}
+	return rev.outcome(rev.statusFor(out.status), built)
 }
 
 // outcome checks what a transformer built for one declared response against

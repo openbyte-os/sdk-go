@@ -2,6 +2,7 @@ package apidef
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -215,4 +216,192 @@ func (r *Revision) MappingProblems() []string {
 		check("response "+status, m.Response[status], sources, responseRoots)
 	}
 	return out
+}
+
+// RunTests runs the step's saved tests. With both shapes given, the upgraded
+// request is checked against next and the downgraded response against older,
+// as when the step serves callers. Without them, only the ops run: an app
+// checks its steps this way, as it keeps no older shapes.
+func (m *Migration) RunTests(older, next *Revision) []TestResult {
+	results := make([]TestResult, 0, len(m.Tests))
+	for i := range m.Tests {
+		test := &m.Tests[i]
+		result := TestResult{Name: test.Name}
+		fail := func(format string, args ...any) {
+			result.Problems = append(result.Problems, fmt.Sprintf(format, args...))
+		}
+		m.testRequest(test, older, next, fail)
+		m.testResponse(test, older, fail)
+		results = append(results, result)
+	}
+	return results
+}
+
+// testRequest upgrades the test's request and compares it with Upgraded.
+func (m *Migration) testRequest(test *MigrationTest, older, next *Revision, fail func(string, ...any)) {
+	roots, err := testRoots(test.Request, older)
+	if err != nil {
+		fail("request: %v", err)
+		return
+	}
+	given, err := m.upgrade(roots)
+	if err != nil {
+		fail("upgrading the request: %v", err)
+		return
+	}
+	got := map[string]any{"path": given.path, "query": given.query, "header": given.header}
+	if given.hasBody {
+		got["body"] = given.body
+	}
+	if next != nil {
+		k := &checker{models: next.Models, strip: true}
+		got = next.inputs(given, k)
+		if len(k.problems) > 0 {
+			fail("upgraded request does not match the next shape: %s", k.summary())
+			return
+		}
+	}
+	if test.Upgraded != nil {
+		compareRequest(*test.Upgraded, got, fail)
+	}
+}
+
+// testRoots reads a test request as the roots a step upgrades: checked
+// against older when it is given, and taken as written otherwise.
+func testRoots(msg TestMessage, older *Revision) (map[string]any, error) {
+	in := &Request{Path: msg.Path, Query: url.Values(msg.Query), Headers: http.Header{}, Body: msg.Body}
+	for name, value := range msg.Headers {
+		in.Headers.Set(name, value)
+	}
+	if older != nil {
+		return older.read(in)
+	}
+	roots := map[string]any{"path": map[string]any{}, "query": map[string]any{}, "header": map[string]any{}}
+	for name, value := range in.Path {
+		roots["path"].(map[string]any)[name] = value
+	}
+	for name, values := range in.Query {
+		if len(values) > 0 {
+			roots["query"].(map[string]any)[name] = values[0]
+		}
+	}
+	for name := range in.Headers {
+		roots["header"].(map[string]any)[strings.ToLower(name)] = in.Headers.Get(name)
+	}
+	if len(msg.Body) > 0 {
+		body, err := decodeJSON(msg.Body)
+		if err != nil {
+			return nil, err
+		}
+		roots["body"] = body
+	}
+	return roots, nil
+}
+
+func compareRequest(want TestMessage, got map[string]any, fail func(string, ...any)) {
+	field := func(root, name string) string {
+		object, _ := got[root].(map[string]any)
+		v, _ := text(object[name])
+		return v
+	}
+	for name, value := range want.Path {
+		if v := field("path", name); v != value {
+			fail("upgraded path %s is %q, expected %q", name, v, value)
+		}
+	}
+	for name, values := range want.Query {
+		if v := field("query", name); len(values) != 1 || v != values[0] {
+			fail("upgraded query %s is %q, expected %q", name, v, values)
+		}
+	}
+	for name, value := range want.Headers {
+		if v := field("header", strings.ToLower(name)); v != value {
+			fail("upgraded header %s is %q, expected %q", name, v, value)
+		}
+	}
+	if len(want.Body) > 0 {
+		body, _ := json.Marshal(got["body"])
+		if problem := sameBody(want.Body, body, false); problem != "" {
+			fail("upgraded body %s", problem)
+		}
+	}
+}
+
+// testResponse downgrades the test's next response and compares it with
+// Expect.
+func (m *Migration) testResponse(test *MigrationTest, older *Revision, fail func(string, ...any)) {
+	status := test.Next.Status
+	if status == 0 {
+		status = http.StatusOK
+	}
+	var body any
+	if len(test.Next.Body) > 0 {
+		decoded, err := decodeJSON(test.Next.Body)
+		if err != nil {
+			fail("next body: %v", err)
+			return
+		}
+		body = decoded
+	}
+	if status >= 400 {
+		m.testError(test, older, status, body, fail)
+		return
+	}
+	header := map[string]any{}
+	for name, value := range test.Next.Headers {
+		header[strings.ToLower(name)] = value
+	}
+	built, err := m.downgrade(&outcome{status: status, header: header, body: body})
+	if err != nil {
+		fail("downgrading the response: %v", err)
+		return
+	}
+	got := &outcome{status: status, body: built["body"]}
+	got.header, _ = built["header"].(map[string]any)
+	if older != nil {
+		if got, err = older.outcome(older.statusFor(status), built); err != nil {
+			fail("downgraded response does not match the older shape: %v", PublicError(err).Detail)
+			return
+		}
+	}
+	if test.Expect.Status != 0 && test.Expect.Status != got.status {
+		fail("status is %d, expected %d", got.status, test.Expect.Status)
+	}
+	for name, value := range test.Expect.Headers {
+		if v, _ := text(got.header[strings.ToLower(name)]); v != value {
+			fail("header %s is %q, expected %q", name, v, value)
+		}
+	}
+	if len(test.Expect.Body) > 0 {
+		raw, _ := json.Marshal(got.body)
+		if problem := sameBody(test.Expect.Body, raw, false); problem != "" {
+			fail("body %s", problem)
+		}
+	}
+}
+
+// testError renames the next shape's error code and compares the result
+// with Expect, field by field as for a mapping's tests.
+func (m *Migration) testError(test *MigrationTest, older *Revision, status int, body any, fail func(string, ...any)) {
+	code, _ := text(follow(body, []step{{name: "error"}, {name: "code"}}))
+	err := &Error{Status: status, Code: code}
+	if older != nil {
+		if err = m.renamed(older, err); err == nil {
+			fail("error %s is not one the older shape declares, and no rename makes it one", code)
+			return
+		}
+	} else if to, ok := m.Errors[code]; ok {
+		// The renamed code's status is the older shape's, which only the
+		// platform holds.
+		err.Code, err.Status = to, test.Expect.Status
+	}
+	if test.Expect.Status != 0 && test.Expect.Status != err.Status {
+		fail("status is %d, expected %d", err.Status, test.Expect.Status)
+	}
+	if len(test.Expect.Body) > 0 {
+		raw, _ := json.Marshal(map[string]any{"error": map[string]any{"code": err.Code}})
+		if problem := sameBody(test.Expect.Body, raw, true); problem != "" {
+			fail("body %s", problem)
+		}
+	}
 }

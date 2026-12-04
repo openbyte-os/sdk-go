@@ -3,6 +3,7 @@ package apidef
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"regexp"
 	"slices"
@@ -78,6 +79,20 @@ func (d *Document) validate(latest bool) error {
 		if latest {
 			for _, problem := range latestProblems(op) {
 				fail("%s: %s", id, problem)
+			}
+		} else if len(op.Migrations) > 0 {
+			fail("%s: migrations are served with the latest form; the platform attaches them to revisions", id)
+		}
+		for _, from := range slices.Sorted(maps.Keys(op.Migrations)) {
+			if !ValidReleaseMonth(from) {
+				fail("%s: migration from %q: name the release it migrates from, YYYY-MM", id, from)
+			}
+			if op.Migrations[from] == nil {
+				fail("%s: migration from %s is empty", id, from)
+				continue
+			}
+			for _, problem := range op.Migrations[from].Problems() {
+				fail("%s: migration from %s: %s", id, from, problem)
 			}
 		}
 		var previous Date
@@ -314,6 +329,19 @@ func (r *Revision) problems() []string {
 		if m.ConvertTo != "" && len(m.Calls) > 0 {
 			fail("mapping: a revision either converts to a later one or makes its own calls")
 		}
+		if step := m.Migrate; step != nil {
+			if m.ConvertTo == "" || len(m.Request)+len(m.Response) > 0 {
+				fail("mapping migrate: a migration step converts to a later revision, in place of request and response rules")
+			}
+			for _, problem := range step.Problems() {
+				fail("mapping migrate: %s", problem)
+			}
+			for _, next := range slices.Sorted(maps.Keys(step.Errors)) {
+				if !codes[step.Errors[next]] {
+					fail("mapping migrate: errors renames %s to %q, which is not a declared error code", next, step.Errors[next])
+				}
+			}
+		}
 		if m.Hooks != "" && (!sha256Hex.MatchString(m.Hooks) || m.Wasm != "") {
 			fail("mapping hooks: name one file by its SHA-256, on a mapping that is not a WASM transformer itself")
 		}
@@ -421,7 +449,7 @@ func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)
 // rule writes. A revision is ready to serve when the list is empty.
 func (r *Revision) MissingSources() []string {
 	var out []string
-	if r.Mapping != nil && r.Mapping.Wasm != "" {
+	if r.Mapping != nil && (r.Mapping.Wasm != "" || r.Mapping.Migrate != nil) {
 		return nil
 	}
 	for _, status := range keys(r.Responses, nil) {
