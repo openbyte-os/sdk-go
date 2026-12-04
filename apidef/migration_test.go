@@ -914,3 +914,35 @@ func TestARequestValueMadeRequiredIsNotConverted(t *testing.T) {
 		t.Fatalf("got %v", unresolved)
 	}
 }
+
+// addresses is an older and next POST /orders whose optional addr holds a
+// required line1, and in the next shape also country.
+func addresses(t *testing.T, country string) (*Revision, *Revision) {
+	t.Helper()
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/orders", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "addr", "type": "object", "fields": [{"name": "line1", "type": "string", "required": true}]}]}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "POST", "path": "/orders", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "addr", "type": "object", "fields": [{"name": "line1", "type": "string", "required": true}, `+country+`]}]},
+	  "mapping": {"calls": [{"name": "app", "method": "POST", "path": "/orders"}]}}`)
+	return older, next
+}
+
+func TestADefaultBeneathAnOptionalObjectIsNotWritten(t *testing.T) {
+	older, next := addresses(t, `{"name": "country", "type": "string", "default": "GB"}`)
+	m, unresolved := Conversion(older, next)
+	if len(unresolved) != 0 || slices.ContainsFunc(m.Request, func(r *Rule) bool { return r.To == "body.addr.country" }) {
+		t.Fatalf("an optional default beneath addr: %v, %v", unresolved, m.Request)
+	}
+	older, next = addresses(t, `{"name": "country", "type": "string", "required": true, "default": "GB"}`)
+	if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), "request body.addr.country is required whenever body.addr is there, and a conversion would write its default whether or not body.addr is") {
+		t.Fatalf("got %v", unresolved)
+	}
+}
+
+func TestAStepWritingBeneathAnOptionalObjectMakesIt(t *testing.T) {
+	older, next := addresses(t, `{"name": "country", "type": "string", "required": true}`)
+	step := parseStep(t, `{"upgradeRequest": [{"set": {"path": "addr.country", "value": "GB"}}]}`)
+	if got := strings.Join(CheckMigration(older, next, step), "; "); !strings.Contains(got, "body.addr.line1 is required whenever body.addr is there but carried over from a value that may be absent") {
+		t.Fatalf("got %q", got)
+	}
+}

@@ -158,8 +158,11 @@ func (c *coverage) missing(want []leaf) []string {
 		out = append(out, path+" is written beneath a value that is not an object")
 	}
 	budget := newCompareBudget()
+	// A guard set or default wrote beneath is always there, so a value
+	// present only with it may be absent.
+	forced := ancestorPaths(slices.Values(c.written))
 	holds := ancestorPaths(maps.Keys(c.leaves))
-	maps.Copy(holds, ancestorPaths(slices.Values(c.written)))
+	maps.Copy(holds, forced)
 	for _, l := range want {
 		if c.writtenAbove(l.path) {
 			continue
@@ -172,7 +175,7 @@ func (c *coverage) missing(want []leaf) []string {
 		case !needed:
 		case !ok:
 			out = append(out, l.path+" is required"+whenThere(l)+" and the step neither carries it over nor writes it")
-		case !h.assures(l.presence):
+		case !h.assures(l.presence) || !h.required && forced[h.guard]:
 			out = append(out, l.path+" is required"+whenThere(l)+" but carried over from a value that may be absent")
 		}
 	}

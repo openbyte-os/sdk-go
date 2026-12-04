@@ -368,6 +368,13 @@ func (c *comparison) sameFields(a, b *Schema, depth int) bool {
 	return true
 }
 
+// defaultBeneath says why a default beneath an optional guard can't be
+// written: a rule writes it whether or not the guard is there, and would
+// make the guard without its other required values.
+func defaultBeneath(guard string) string {
+	return " is required whenever " + guard + " is there, and a conversion would write its default whether or not " + guard + " is"
+}
+
 // Conversion generates the mapping that serves an older shape of an operation
 // through a newer one. A value both shapes carry under the same name is
 // copied; a value only the newer request takes is set to its default; a value
@@ -408,8 +415,10 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			unresolved = append(unresolved, "request "+l.path+" is required by the new contract and may be absent from the older one")
 		case found:
 			m.Request = append(m.Request, &Rule{To: l.path, From: l.path})
-		case len(l.schema.Default) > 0:
+		case len(l.schema.Default) > 0 && l.guard == "":
 			m.Request = append(m.Request, &Rule{To: l.path, Value: l.schema.Default})
+		case len(l.schema.Default) > 0 && l.needed(givenHolds):
+			unresolved = append(unresolved, "request "+l.path+defaultBeneath(l.guard))
 		case l.needed(givenHolds):
 			unresolved = append(unresolved, "request "+l.path+" is required by the new contract and has no default")
 		}
@@ -453,8 +462,10 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 				unresolved = append(unresolved, "response "+status+" "+l.path+" is promised by the older contract and may be absent from the new one")
 			case found:
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, From: "response." + l.path})
-			case len(l.schema.Default) > 0:
+			case len(l.schema.Default) > 0 && l.guard == "":
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, Value: l.schema.Default})
+			case len(l.schema.Default) > 0 && l.needed(returnedHolds):
+				unresolved = append(unresolved, "response "+status+" "+l.path+defaultBeneath(l.guard))
 			case l.needed(returnedHolds):
 				unresolved = append(unresolved, "response "+status+" "+l.path+" is promised by the older contract and the new contract does not return it")
 			}
