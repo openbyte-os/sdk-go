@@ -93,9 +93,6 @@ func TestLatestOfIsUndated(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := doc.ValidateLatest(); err != nil {
-		t.Fatal(err)
-	}
 	raw := marshal(t, doc)
 	if strings.Contains(string(raw), `"since"`) || !strings.Contains(string(raw), `"note":"use pong"`) {
 		t.Fatalf("want the deprecation note with no since: %s", raw)

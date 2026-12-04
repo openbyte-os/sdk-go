@@ -82,13 +82,15 @@ func (d *Document) validate(latest bool) error {
 		}
 		var previous Date
 		for _, rev := range op.Revisions {
-			at := fmt.Sprintf("%s@%s", id, rev.Since)
-			if latest {
-				at = id
-			} else if !rev.Since.Valid() {
-				fail("%s: since must be a YYYY-MM-DD date", at)
-			} else if rev.Since <= previous {
-				fail("%s: revisions must be in date order, one per day", at)
+			at := id
+			if !latest {
+				at = fmt.Sprintf("%s@%s", id, rev.Since)
+				switch {
+				case !rev.Since.Valid():
+					fail("%s: since must be a YYYY-MM-DD date", at)
+				case rev.Since <= previous:
+					fail("%s: revisions must be in date order, one per day", at)
+				}
 			}
 			previous = rev.Since
 			if rev.Removed {
@@ -105,10 +107,10 @@ func (d *Document) validate(latest bool) error {
 				}
 			}
 		}
-		if latest := op.Latest(); !latest.Removed {
-			route := latest.Method + " " + placeholder.ReplaceAllString(latest.Path, "{}")
+		if last := op.Latest(); !last.Removed {
+			route := last.Method + " " + placeholder.ReplaceAllString(last.Path, "{}")
 			if other, taken := routes[route]; taken {
-				fail("%s: %s %s is already served by %s", id, latest.Method, latest.Path, other)
+				fail("%s: %s %s is already served by %s", id, last.Method, last.Path, other)
 			}
 			routes[route] = id
 		}

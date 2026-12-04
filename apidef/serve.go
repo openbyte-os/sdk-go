@@ -12,6 +12,8 @@ import (
 // Parse decodes and validates a Document in either form: the latest form when
 // no revision has a since (see ValidateLatest), and the dated form otherwise
 // (see Validate).
+// It is for what an app serves: a stored document is checked with Validate,
+// since an undated one breaks freezing and release cut-offs.
 func Parse(raw []byte) (*Document, error) {
 	doc := &Document{}
 	if err := json.Unmarshal(raw, doc); err != nil {
