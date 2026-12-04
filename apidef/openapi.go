@@ -63,9 +63,7 @@ const (
 // OpenAPI renders a set of revisions, one per operation ID, as an OpenAPI
 // 3.0.3 document. version is the release name, or Latest.
 func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, error) {
-	// The platform owns Page and Error, so an app model with either name is
-	// published as Name.operationId.
-	b := &builder{schemas: object{}, owners: map[string]string{"Page": "platform", "Error": "platform"}}
+	b := &builder{schemas: object{}, owners: map[string]string{pageComponent: platformOwner, errorComponent: platformOwner}}
 	paths := object{}
 	for _, id := range slices.Sorted(maps.Keys(operations)) {
 		rev := operations[id]
@@ -83,7 +81,7 @@ func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, er
 		}
 		item[method] = b.operation(id, rev)
 	}
-	b.schemas["Error"] = object{
+	b.schemas[errorComponent] = object{
 		"type": "object", "required": []string{"error"},
 		"properties": object{"error": object{
 			"type": "object", "required": []string{"type", "code", "message", "traceId"},
@@ -103,7 +101,7 @@ func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, er
 		}},
 	}
 	if b.paged {
-		b.schemas["Page"] = pageSchema
+		b.schemas[pageComponent] = pageSchema
 	}
 	return json.Marshal(object{
 		"openapi": "3.0.3",
@@ -125,11 +123,19 @@ func (r *Release) OpenAPI(title string) ([]byte, error) {
 
 type builder struct {
 	schemas object
-	owners  map[string]string // component name → digest of the model it holds
+	owners  map[string]string // component name → digest of the model it holds, or platformOwner
 	names   map[string]string // model name → component name, for the revision being rendered
 	models  map[string]*Schema
 	paged   bool // whether any operation returns a Page
 }
+
+// The platform's own components. platformOwner is never a model digest, so an
+// app model named like one is published as Name.operationId.
+const (
+	pageComponent  = "Page"
+	errorComponent = "Error"
+	platformOwner  = "platform"
+)
 
 // pageSchema is the pagination envelope every list response extends.
 var pageSchema = object{"type": "object", "required": []string{"hasMore", "nextCursor"}, "properties": object{
@@ -141,7 +147,7 @@ var pageSchema = object{"type": "object", "required": []string{"hasMore", "nextC
 func (b *builder) page(items object) object {
 	b.paged = true
 	return object{"allOf": []any{
-		object{"$ref": "#/components/schemas/Page"},
+		object{"$ref": "#/components/schemas/" + pageComponent},
 		object{"type": "object", "required": []string{"items"}, "properties": object{"items": items}},
 	}}
 }
@@ -242,7 +248,7 @@ func (b *builder) operation(id string, rev *Revision) object {
 		responses[strconv.Itoa(status)] = object{
 			"description":   "Error: " + strings.Join(codes, ", "),
 			"x-error-codes": codes,
-			"content":       object{"application/json": object{"schema": object{"$ref": "#/components/schemas/Error"}}},
+			"content":       object{"application/json": object{"schema": object{"$ref": "#/components/schemas/" + errorComponent}}},
 		}
 	}
 	op["responses"] = responses
