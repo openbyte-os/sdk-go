@@ -244,7 +244,7 @@ func (m *Migration) testRequest(test *MigrationTest, older, next *Revision, fail
 		fail("request: %v", err)
 		return
 	}
-	given, err := m.upgrade(roots)
+	given, err := m.upgrade(&opRun{}, roots)
 	if err != nil {
 		fail("upgrading the request: %v", err)
 		return
@@ -351,10 +351,14 @@ func (m *Migration) testResponse(test *MigrationTest, older *Revision, fail func
 	for name, value := range test.Next.Headers {
 		header[strings.ToLower(name)] = value
 	}
-	if older != nil {
+	switch {
+	case older != nil:
 		status = older.statusFor(status)
+	case test.Expect.Status != 0:
+		// Without the older shape, the expected status is the one it returns.
+		status = test.Expect.Status
 	}
-	built, err := m.downgrade(&outcome{status: status, header: header, body: body}, status)
+	built, err := m.downgrade(&opRun{}, &outcome{status: status, header: header, body: body}, status)
 	if err != nil {
 		fail("downgrading the response: %v", err)
 		return

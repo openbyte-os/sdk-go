@@ -25,6 +25,10 @@ func (d *Document) AttachMigrations(steps map[string]map[string]*Migration, now 
 	attached := map[*Revision]string{}
 	for _, id := range slices.Sorted(maps.Keys(steps)) {
 		for _, from := range slices.Sorted(maps.Keys(steps[id])) {
+			if !ValidReleaseMonth(from) || d.Operations[id] == nil {
+				errs = append(errs, fmt.Errorf("migration from %q of %q: name a release, YYYY-MM, of an operation", from, id))
+				continue
+			}
 			older, next, err := d.migrationEnds(plan, id, from)
 			if err == nil && attached[older] != "" {
 				err = fmt.Errorf("releases %s and %s hold the same shape, so one step serves both", attached[older], from)
@@ -64,9 +68,6 @@ func (d *Document) detachMigrations() {
 // the revision after it.
 func (d *Document) migrationEnds(plan Plan, id, from string) (older, next *Revision, err error) {
 	op := d.Operations[id]
-	if op == nil {
-		return nil, nil, errors.New("not an operation")
-	}
 	release := plan.Release(from)
 	if release == nil {
 		var names []string

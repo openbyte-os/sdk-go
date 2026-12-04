@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -431,7 +432,7 @@ func TestAStepsWorkIsBounded(t *testing.T) {
 		doubling = append(doubling, &Op{Copy: &Move{From: "a", To: "a.b"}}, &Op{Copy: &Move{From: "a", To: "a.c"}})
 	}
 	err := run(doubling, message{"body": map[string]any{"a": map[string]any{"b": 1, "c": 2}}})
-	if err == nil || !strings.Contains(err.Error(), "copies more than") {
+	if err == nil || !strings.Contains(err.Error(), "copies or writes more than") {
 		t.Fatalf("got %v", err)
 	}
 }
@@ -470,5 +471,109 @@ func TestDowngradeOpsAreKeyedByTheOlderStatus(t *testing.T) {
 	}
 	if res.Status != 200 || string(res.Body) != `{"name":"Hi"}` {
 		t.Fatalf("response was %d %s", res.Status, res.Body)
+	}
+}
+
+func TestSetValuesCountAgainstOneBudgetPerRequest(t *testing.T) {
+	big := json.RawMessage(`[` + strings.Repeat(`0,`, 1999) + `0]`)
+	items := make([]any, 60)
+	for i := range items {
+		items[i] = map[string]any{}
+	}
+	err := run([]*Op{{Set: &Write{Path: "tags", Value: big}}}, message{"body": items})
+	if err == nil || !strings.Contains(err.Error(), "copies or writes more than") {
+		t.Fatalf("a value set on every item of a long list: %v", err)
+	}
+
+	shared := &opRun{}
+	step := &Migration{UpgradeRequest: []*Op{{Set: &Write{Path: "tags", Value: big}}}}
+	for i := 0; i < 49; i++ {
+		if _, err := step.upgrade(shared, map[string]any{}); err != nil {
+			t.Fatalf("hop %d: %v", i, err)
+		}
+	}
+	if _, err := step.upgrade(shared, map[string]any{}); err == nil {
+		t.Fatal("one budget serves every step of a request")
+	}
+
+	limits := &Migration{UpgradeRequest: []*Op{{Set: &Write{Path: "a", Value: json.RawMessage(`"` + strings.Repeat("x", 4<<10) + `"`)}}}, Tests: make([]MigrationTest, 51)}
+	for i := range limits.Tests {
+		limits.Tests[i].Name = strconv.Itoa(i)
+	}
+	problems := strings.Join(limits.Problems(), "; ")
+	for _, want := range []string{"a value is at most 4096 bytes", "at most 50 tests"} {
+		if !strings.Contains(problems, want) {
+			t.Errorf("got %q, want %q", problems, want)
+		}
+	}
+}
+
+func TestARenamedOrSharedErrorTakesTheOlderDeclaration(t *testing.T) {
+	_, older, _ := getOffer(t)
+	older.Errors[1].Status, older.Errors[1].Description = 410, "Gone."
+	got := older.Mapping.Migrate.renamed(older, &Error{Status: 404, Code: "offer_not_found", Message: "next's"})
+	if got.Status != 410 || got.Message != "Gone." {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestAnIncompleteStepIsAProblem(t *testing.T) {
+	_, older, next := getOffer(t)
+	for want, raw := range map[string]string{
+		"downgradeResponse 200 (from 200): body.discount is required":                                     `{}`,
+		"(from 200): body.discount is required and the step neither carries it over nor writes it":        `{"upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}]}`,
+		"downgradeResponse 200 (from 200): body.discount is carried over with a different type or values": `{"downgradeResponse": [{"rename": {"from": "discount.type", "to": "discount"}}]}`,
+		"body.name is required and the step neither carries it over nor writes it":                        `{"downgradeResponse": [{"rename": {"from": "discount.amount", "to": "discount"}}, {"remove": "name"}]}`,
+		"upgradeRequest: path.offerId is required and the step neither":                                   `{"upgradeRequest": [{"remove": "$path.offerId"}], "downgradeResponse": [{"rename": {"from": "discount.amount", "to": "discount"}}]}`,
+	} {
+		t.Run(want, func(t *testing.T) {
+			if problems := strings.Join(CheckMigration(older, next, parseStep(t, raw)), "; "); !strings.Contains(problems, want) {
+				t.Fatalf("got %q, want %q", problems, want)
+			}
+		})
+	}
+
+	next.Params[1].Required = true
+	optional := parseStep(t, `{"upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}], "downgradeResponse": [{"rename": {"from": "discount.amount", "to": "discount"}}]}`)
+	if problems := strings.Join(CheckMigration(older, next, optional), "; "); !strings.Contains(problems, "query.view is required but carried over from a value that may be absent") {
+		t.Fatalf("got %q", problems)
+	}
+	defaulted := parseStep(t, `{"upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}, {"default": {"path": "$query.view", "value": "full"}}], "downgradeResponse": [{"rename": {"from": "discount.amount", "to": "discount"}}]}`)
+	if problems := CheckMigration(older, next, defaulted); len(problems) != 0 {
+		t.Fatalf("a default completes it: %v", problems)
+	}
+}
+
+func TestAnOpsOnlyRunReturnsTheExpectedStatus(t *testing.T) {
+	step := parseStep(t, `{"downgradeResponse": {"200": [{"rename": {"from": "title", "to": "name"}}]},
+	  "tests": [{"name": "Renamed", "next": {"status": 201, "body": {"title": "Hi"}}, "expect": {"status": 200, "body": {"name": "Hi"}}}]}`)
+	if result := step.RunTests(nil, nil)[0]; !result.Passed() {
+		t.Fatal(result.Problems)
+	}
+}
+
+func TestOneBudgetCoversARequestAndItsResponse(t *testing.T) {
+	big := json.RawMessage(`[` + strings.Repeat(`0,`, 1999) + `0]`)
+	var upgrade []*Op
+	for range 30 {
+		upgrade = append(upgrade, &Op{Set: &Write{Path: "$query.tags", Value: big}})
+	}
+	next := parseRevision(t, `{
+	  "since": "2026-12-01", "method": "GET", "path": "/lines", "paginated": true,
+	  "responses": {"200": {"schema": {"type": "array", "items": {"type": "object", "fields": [{"name": "quantity", "type": "integer", "required": true}]}}}},
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/lines"}], "response": {"200": [{"to": "body[].quantity", "from": "app.body.items[].qty"}]}}
+	}`)
+	older := parseRevision(t, `{
+	  "since": "2026-10-01", "method": "GET", "path": "/lines", "paginated": true,
+	  "responses": {"200": {"schema": {"type": "array", "items": {"type": "object", "fields": [{"name": "quantity", "type": "integer", "required": true}]}}}},
+	  "mapping": {"convertTo": "2026-12-01", "migrate": {}}
+	}`)
+	older.Mapping.Migrate = &Migration{UpgradeRequest: upgrade, DowngradeResponse: StatusOps{AnyStatus: {{Set: &Write{Path: "tags", Value: big}}}}}
+	op := &Operation{Revisions: []*Revision{older, next}}
+	reply := `{"items": [` + strings.TrimSuffix(strings.Repeat(`{"qty": 1},`, 30), ",") + `]}`
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(200, reply) }}
+	_, err := Execute(context.Background(), op, older, &Request{}, backend, nil)
+	if e := publicError(t, err); e.Code != CodeUpstreamError || !strings.Contains(e.Detail, "copies or writes more than") {
+		t.Fatalf("got %+v", e)
 	}
 }

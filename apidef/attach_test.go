@@ -43,10 +43,13 @@ func TestAttachMigrationsRefuses(t *testing.T) {
 	for want, steps := range map[string]map[string]map[string]string{
 		"getOffer migration from 2026-10: not a release; the releases are 2026-11, 2026-12, 2027-01": {"getOffer": {"2026-10": sound}},
 		"from 2027-01: that release serves the current shape":                                        {"getOffer": {"2027-01": sound}},
-		"listOffers migration from 2026-11: not an operation":                                        {"listOffers": {"2026-11": sound}},
+		`migration from "2026-11" of "listOffers": name a release`:                                   {"listOffers": {"2026-11": sound}},
 		"releases 2026-11 and 2026-12 hold the same shape":                                           {"getOffer": {"2026-11": sound, "2026-12": sound}},
 		"from 2026-11: the operation was removed after that release":                                 {"pong": {"2026-11": `{}`}},
 		"discount.kind is not in the shape it reads from":                                            {"getOffer": {"2026-11": `{"downgradeResponse": [{"remove": "discount.kind"}]}`}},
+		"from 2026-11: downgradeResponse 200 (from 200): body.discount is required":                  {"getOffer": {"2026-11": `{}`}},
+		"from 2026-12: downgradeResponse 200 (from 200): body.discount is required":                  {"getOffer": {"2026-12": `{"upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}]}`}},
+		`migration from "2026-11\nforged" of "getOffer": name a release`:                             {"getOffer": {"2026-11\nforged": sound}},
 		"test Old discount shape: body":                                                              {"getOffer": {"2026-11": strings.Replace(sound, `"discount": 10}`, `"discount": 12}`, 1)}},
 	} {
 		t.Run(want, func(t *testing.T) {

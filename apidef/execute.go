@@ -247,6 +247,8 @@ type execution struct {
 	key     string
 	backend Backend
 	runner  Runner
+	// steps budgets the migration steps the request runs through.
+	steps opRun
 }
 
 // outcome is a public response before it is encoded.
@@ -379,7 +381,7 @@ func (x *execution) serveRules(rev *Revision, roots map[string]any, depth int) (
 // checked against rev.
 func (x *execution) migrate(rev, later *Revision, roots map[string]any, depth int) (*outcome, error) {
 	step := rev.Mapping.Migrate
-	given, err := step.upgrade(roots)
+	given, err := step.upgrade(&x.steps, roots)
 	if err != nil {
 		return nil, upstream("upgrading the request to revision %s: %v", later.Since, err)
 	}
@@ -401,7 +403,7 @@ func (x *execution) migrate(rev, later *Revision, roots map[string]any, depth in
 		return nil, upstream("revision %s failed with an error this revision does not declare: %v", later.Since, err)
 	}
 	status := rev.statusFor(out.status)
-	built, err := step.downgrade(out, status)
+	built, err := step.downgrade(&x.steps, out, status)
 	if err != nil {
 		return nil, upstream("downgrading the response of revision %s: %v", later.Since, err)
 	}

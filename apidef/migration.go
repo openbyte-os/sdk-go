@@ -28,10 +28,13 @@ type Migration struct {
 	Tests  []MigrationTest   `json:"tests,omitempty"`
 }
 
-// Limits that keep a step's work bounded by its input: the ops in one list,
-// counting those inside each, and the values a run may copy.
+// Limits that keep a step's work bounded: the ops in one list, counting
+// those inside each; the size of a value set or default writes; the tests a
+// step holds; and the values one request's steps may copy or write.
 const (
 	maxStepOps      = 64
+	maxValueBytes   = 4 << 10
+	maxStepTests    = 50
 	maxCopiedValues = 100_000
 )
 
@@ -166,6 +169,9 @@ func (m *Migration) Problems() []string {
 			fail("errors: rename one code to another")
 		}
 	}
+	if len(m.Tests) > maxStepTests {
+		fail("tests: a step has at most %d tests", maxStepTests)
+	}
 	seen := map[string]bool{}
 	for _, test := range m.Tests {
 		if test.Name == "" || seen[test.Name] {
@@ -220,6 +226,9 @@ func checkOps(side, where string, ops []*Op, inItem bool, fail func(string, ...a
 			w := op.write()
 			if _, err := decodeJSON(w.Value); err != nil {
 				fail("%s: value must be JSON", at)
+			}
+			if len(w.Value) > maxValueBytes {
+				fail("%s: a value is at most %d bytes", at, maxValueBytes)
 			}
 			write(w.Path)
 		case op.Remove != "":
@@ -330,8 +339,17 @@ func (op *Op) touchesBody() bool {
 	return slices.ContainsFunc(paths, func(p string) bool { return !strings.HasPrefix(p, "$") })
 }
 
-// opRun applies a step's ops, counting the values they copy.
+// opRun applies steps' ops, counting the values they copy or write. One
+// opRun serves every step of a request.
 type opRun struct{ copied int }
+
+// spend counts the values of v, failing once the budget is spent.
+func (r *opRun) spend(v any) error {
+	if r.copied += countValues(v, maxCopiedValues-r.copied); r.copied > maxCopiedValues {
+		return fmt.Errorf("copies or writes more than %d values", maxCopiedValues)
+	}
+	return nil
+}
 
 // run applies ops to msg in order. When the body is a list, an op that
 // touches the body runs on each item.
@@ -369,8 +387,8 @@ func (r *opRun) apply(op *Op, msg message) error {
 		}
 	case op.Copy != nil:
 		if v, ok := msg.get(op.Copy.From); ok {
-			if r.copied += countValues(v, maxCopiedValues-r.copied); r.copied > maxCopiedValues {
-				return fmt.Errorf("copies more than %d values", maxCopiedValues)
+			if err := r.spend(v); err != nil {
+				return err
 			}
 			return msg.set(op.Copy.To, clonePlain(v))
 		}
@@ -381,6 +399,9 @@ func (r *opRun) apply(op *Op, msg message) error {
 		}
 		v, err := decodeJSON(w.Value)
 		if err != nil {
+			return err
+		}
+		if err := r.spend(v); err != nil {
 			return err
 		}
 		return msg.set(w.Path, v)
@@ -511,7 +532,7 @@ func clonePlain(v any) any {
 
 // upgrade turns the roots of an older request into the next shape's
 // unchecked request.
-func (m *Migration) upgrade(roots map[string]any) (unchecked, error) {
+func (m *Migration) upgrade(r *opRun, roots map[string]any) (unchecked, error) {
 	msg := message{}
 	for root, key := range map[string]string{"$query": "query", "$path": "path", "$header": "header"} {
 		object, _ := clonePlain(roots[key]).(map[string]any)
@@ -523,7 +544,7 @@ func (m *Migration) upgrade(roots map[string]any) (unchecked, error) {
 	if body, ok := roots["body"]; ok {
 		msg["body"] = clonePlain(body)
 	}
-	if err := run(m.UpgradeRequest, msg); err != nil {
+	if err := r.run(m.UpgradeRequest, msg); err != nil {
 		return unchecked{}, err
 	}
 	given := unchecked{}
@@ -537,7 +558,7 @@ func (m *Migration) upgrade(roots map[string]any) (unchecked, error) {
 // downgrade turns the next shape's response into what the older shape's
 // rules would build: body, header and nextCursor. status is the older
 // shape's status for the response, which picks the ops.
-func (m *Migration) downgrade(out *outcome, status int) (map[string]any, error) {
+func (m *Migration) downgrade(r *opRun, out *outcome, status int) (map[string]any, error) {
 	header, _ := clonePlain(out.header).(map[string]any)
 	if header == nil {
 		header = map[string]any{}
@@ -549,7 +570,7 @@ func (m *Migration) downgrade(out *outcome, status int) (map[string]any, error) 
 	if out.next != nil {
 		msg["$nextCursor"] = out.next
 	}
-	if err := run(m.DowngradeResponse.For(strconv.Itoa(status)), msg); err != nil {
+	if err := r.run(m.DowngradeResponse.For(strconv.Itoa(status)), msg); err != nil {
 		return nil, err
 	}
 	built := map[string]any{"header": msg["$header"]}
@@ -566,8 +587,8 @@ func (m *Migration) downgrade(out *outcome, status int) (map[string]any, error) 
 // err itself when older declares its code, the renamed code when the step
 // renames it to one older declares, and otherwise nothing.
 func (m *Migration) renamed(older *Revision, err *Error) *Error {
-	if older.errorCode(err.Code) != nil {
-		return err
+	if declared := older.errorCode(err.Code); declared != nil {
+		return declaredError(declared, err.Detail)
 	}
 	to, ok := m.Errors[err.Code]
 	declared := older.errorCode(to)
