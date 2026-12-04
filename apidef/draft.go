@@ -250,14 +250,33 @@ func (w *leafWalk) walk(path string, s *Schema, required bool, depth int) []leaf
 }
 
 // same reports whether a value of schema a, with its models, can stand where
-// b is expected. A map's or list's items must be the same too.
+// b is expected. A map's or list's items, and an object's fields, must be the
+// same too. A comparison past maxContractNodes schemas or maxSchemaDepth deep
+// is not the same.
 func same(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema) bool {
-	return sameAt(a, aModels, b, bModels, 0)
+	c := &comparison{aModels: aModels, bModels: bModels, left: maxContractNodes, refs: map[[2]string]bool{}}
+	return c.same(a, b, 0)
 }
 
-func sameAt(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema, depth int) bool {
-	a, b = resolve(a, aModels), resolve(b, bModels)
-	if a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
+type comparison struct {
+	aModels, bModels map[string]*Schema
+	left             int
+	// refs are the pairs of models already being compared. Meeting one again
+	// takes it as the same: any difference fails the whole comparison where
+	// it is found, so a model that refers to itself compares once.
+	refs map[[2]string]bool
+}
+
+func (c *comparison) same(a, b *Schema, depth int) bool {
+	if a != nil && b != nil && a.Type == TypeRef && b.Type == TypeRef {
+		pair := [2]string{a.Ref, b.Ref}
+		if c.refs[pair] {
+			return true
+		}
+		c.refs[pair] = true
+	}
+	a, b = resolve(a, c.aModels), resolve(b, c.bModels)
+	if c.left--; c.left < 0 || a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
 		return false
 	}
 	switch a.Type {
@@ -269,7 +288,26 @@ func sameAt(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string
 		}
 	case TypeMap, TypeArray:
 		if a.Items != nil || b.Items != nil {
-			return a.Items != nil && b.Items != nil && sameAt(a.Items, aModels, b.Items, bModels, depth+1)
+			return a.Items != nil && b.Items != nil && c.same(a.Items, b.Items, depth+1)
+		}
+	case TypeObject:
+		return c.sameFields(a, b, depth)
+	}
+	return true
+}
+
+// sameFields reports whether object a carries every field b declares, with
+// the same schema, and each field b requires.
+func (c *comparison) sameFields(a, b *Schema, depth int) bool {
+	for _, want := range b.Fields {
+		got := a.Field(want.Name)
+		switch {
+		case got == nil:
+			if want.Required {
+				return false
+			}
+		case want.Required && !got.Required, !c.same(&got.Schema, &want.Schema, depth+1):
+			return false
 		}
 	}
 	return true

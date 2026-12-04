@@ -697,3 +697,67 @@ func TestARenamedListWhoseItemsChangeIsMigrated(t *testing.T) {
 		t.Fatalf("items left as they are: %q", got)
 	}
 }
+
+func TestSameComparesTheFieldsOfObjectItems(t *testing.T) {
+	amounts := func(of string) *Schema {
+		return &Schema{Type: TypeMap, Items: &Schema{Type: TypeObject, Fields: []*Field{{Name: "amount", Required: true, Schema: Schema{Type: of}}}}}
+	}
+	if same(amounts(TypeString), nil, amounts(TypeInteger), nil) || !same(amounts(TypeInteger), nil, amounts(TypeInteger), nil) {
+		t.Fatal("object items are not compared by field")
+	}
+	optional := amounts(TypeInteger)
+	optional.Items.Fields[0].Required = false
+	if same(optional, nil, amounts(TypeInteger), nil) || !same(amounts(TypeInteger), nil, optional, nil) {
+		t.Fatal("a required field must be required where it comes from")
+	}
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/prices",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "byCode", "type": "map", "required": true, "items": {"type": "object", "fields": [{"name": "amount", "type": "integer", "required": true}]}}]}}}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "GET", "path": "/prices",
+	  "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "byCode", "type": "map", "required": true, "items": {"type": "object", "fields": [{"name": "amount", "type": "string", "required": true}]}}]}}},
+	  "mapping": {"calls": [{"name": "app", "method": "GET", "path": "/prices"}], "response": {"200": [{"to": "body.byCode", "from": "app.body.byCode"}]}}}`)
+	if got := strings.Join(CheckMigration(older, next, &Migration{}), "; "); !strings.Contains(got, "body.byCode is carried over with a different type") {
+		t.Fatalf("got %q", got)
+	}
+	if _, unresolved := Conversion(older, next); len(unresolved) == 0 {
+		t.Fatal("a conversion was generated across a changed item type")
+	}
+}
+
+func TestSameStopsOnAModelThatRefersToItself(t *testing.T) {
+	models := map[string]*Schema{
+		"Tree": {Type: TypeMap, Items: &Schema{Type: TypeRef, Ref: "Tree"}},
+		"Node": {Type: TypeObject, Fields: []*Field{{Name: "l", Schema: Schema{Type: TypeRef, Ref: "Node"}}, {Name: "r", Schema: Schema{Type: TypeRef, Ref: "Node"}}}},
+	}
+	for _, name := range []string{"Tree", "Node"} {
+		done := make(chan bool, 1)
+		go func() {
+			done <- same(&Schema{Type: TypeRef, Ref: name}, models, &Schema{Type: TypeRef, Ref: name}, models)
+		}()
+		select {
+		case got := <-done:
+			if !got {
+				t.Fatalf("%s is not the same as itself", name)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("comparing %s did not finish", name)
+		}
+	}
+	if same(&Schema{Type: TypeRef, Ref: "Tree"}, models, &Schema{Type: TypeRef, Ref: "Node"}, models) {
+		t.Fatal("Tree and Node are the same")
+	}
+}
+
+func TestEachFollowsACopyAndOnlyWholeNames(t *testing.T) {
+	if got := origin("lines", []*Op{{Copy: &Move{From: "items", To: "lines"}}}); got != "items" {
+		t.Fatalf("a copy: %s", got)
+	}
+	if got := origin("linesX", []*Op{{Rename: &Move{From: "items", To: "lines"}}}); got != "linesX" {
+		t.Fatalf("a longer name: %s", got)
+	}
+	if got := destination("itemsX.a", []*Op{{Rename: &Move{From: "items", To: "lines"}}}); got != "itemsX.a" {
+		t.Fatalf("a longer name: %s", got)
+	}
+	if got := origin("lines.a", []*Op{{Rename: &Move{From: "items", To: "lines"}}}); got != "items.a" {
+		t.Fatalf("beneath a rename: %s", got)
+	}
+}
