@@ -632,6 +632,18 @@ func TestAModelThatRefersToItselfIsRefusedQuickly(t *testing.T) {
 	}
 }
 
+func TestAContractWithALongPathIsRefused(t *testing.T) {
+	long := strings.Repeat("a", 600)
+	s := &Schema{Type: TypeObject, Fields: []*Field{{Name: long, Schema: Schema{Type: TypeObject, Fields: []*Field{{Name: long, Schema: Schema{Type: TypeString}}}}}}}
+	if _, err := contractLeaves("body", s, nil, true); err == nil {
+		t.Fatal("a path over 1 KB was walked")
+	}
+	s.Fields[0].Name = "a"
+	if leaves, err := contractLeaves("body", s, nil, true); err != nil || len(leaves) != 1 {
+		t.Fatalf("got %v, %v", leaves, err)
+	}
+}
+
 func TestSameComparesTheItemsOfMapsAndLists(t *testing.T) {
 	ints := &Schema{Type: TypeMap, Items: &Schema{Type: TypeInteger}}
 	texts := &Schema{Type: TypeMap, Items: &Schema{Type: TypeRef, Ref: "Text"}}

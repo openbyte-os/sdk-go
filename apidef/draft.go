@@ -198,10 +198,18 @@ type leaf struct {
 }
 
 // maxContractNodes bounds the schemas one walk of a contract visits, so a
-// model that refers to itself cannot make the walk exponential.
-const maxContractNodes = 10_000
+// model that refers to itself cannot make the walk exponential, and
+// maxLeafPath bounds each value's path, so long field names cannot make
+// the values it lists large.
+const (
+	maxContractNodes = 10_000
+	maxLeafPath      = 1 << 10
+)
 
-var errTooManyValues = fmt.Errorf("the contract has more than %d values to compare", maxContractNodes)
+// maxSchemaDepth is how deep a walk of a schema follows fields and items.
+const maxSchemaDepth = 16
+
+var errTooManyValues = fmt.Errorf("the contract has more than %d values to compare, or a value whose path is over %d bytes", maxContractNodes, maxLeafPath)
 
 // contractLeaves lists the values of a schema under a mapping path. An object's
 // fields and an array's elements are followed; everything else is one value.
@@ -220,11 +228,12 @@ type leafWalk struct {
 }
 
 func (w *leafWalk) walk(path string, s *Schema, required bool, depth int) []leaf {
-	if w.left--; w.left < 0 {
+	if w.left--; w.left < 0 || len(path) > maxLeafPath {
+		w.left = -1
 		return nil
 	}
 	s = resolve(s, w.models)
-	if s == nil || depth > 16 {
+	if s == nil || depth > maxSchemaDepth {
 		return nil
 	}
 	switch {
@@ -248,7 +257,7 @@ func same(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*
 
 func sameAt(a *Schema, aModels map[string]*Schema, b *Schema, bModels map[string]*Schema, depth int) bool {
 	a, b = resolve(a, aModels), resolve(b, bModels)
-	if a == nil || b == nil || a.Type != b.Type || depth > 16 {
+	if a == nil || b == nil || a.Type != b.Type || depth > maxSchemaDepth {
 		return false
 	}
 	switch a.Type {

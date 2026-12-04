@@ -233,17 +233,7 @@ func requestGaps(older, next *Revision, step *Migration) []string {
 	}
 	have, err := requestLeaves(older)
 	want, wantErr := requestLeaves(next)
-	if err = errors.Join(err, wantErr); err != nil {
-		return []string{sideRequest + ": " + err.Error()}
-	}
-	request := coverageOf(have, next.Models)
-	base := bodyBase(olderBody, older.Models)
-	request.simulate(base, step.UpgradeRequest, leafSchema(want, requestShape(next), base))
-	var out []string
-	for _, problem := range request.missing(want) {
-		out = append(out, sideRequest+": "+problem)
-	}
-	return out
+	return gaps(sideRequest+": ", errors.Join(err, wantErr), have, want, next.Models, bodyBase(olderBody, older.Models), step.UpgradeRequest, requestShape(next))
 }
 
 func responseGaps(older, next *Revision, step *Migration, pair statusPair) []string {
@@ -254,14 +244,19 @@ func responseGaps(older, next *Revision, step *Migration, pair statusPair) []str
 	where := sideResponse + " " + pair.returned + " (from " + pair.received + "): "
 	have, err := responseLeaves(next, nextResponse)
 	want, wantErr := responseLeaves(older, olderResponse)
-	if err = errors.Join(err, wantErr); err != nil {
+	return gaps(where, errors.Join(err, wantErr), have, want, older.Models, bodyBase(nextResponse.Schema, next.Models), step.DowngradeResponse.For(pair.returned), responseShape(older, olderResponse))
+}
+
+// gaps runs ops over the values have holds, from a body rooted at base, and
+// lists each value of want, in shape to, that the result leaves out.
+func gaps(where string, err error, have, want []leaf, toModels map[string]*Schema, base string, ops []*Op, to *shape) []string {
+	if err != nil {
 		return []string{where + err.Error()}
 	}
-	response := coverageOf(have, older.Models)
-	base := bodyBase(nextResponse.Schema, next.Models)
-	response.simulate(base, step.DowngradeResponse.For(pair.returned), leafSchema(want, responseShape(older, olderResponse), base))
+	c := coverageOf(have, toModels)
+	c.simulate(base, ops, leafSchema(want, to, base))
 	var out []string
-	for _, problem := range response.missing(want) {
+	for _, problem := range c.missing(want) {
 		out = append(out, where+problem)
 	}
 	return out
