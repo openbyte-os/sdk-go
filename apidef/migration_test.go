@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -852,5 +853,64 @@ func TestOneBudgetCoversEveryComparisonOfACheck(t *testing.T) {
 	}
 	if same(wide, nil, wide, nil, &compareBudget{left: 15}) {
 		t.Fatal("fields are not counted")
+	}
+}
+
+func TestAPromisedValueMadeOptionalIsNotConverted(t *testing.T) {
+	for want, fields := range map[string][2]string{
+		"response 200 body.n is promised by the older contract and may be absent from the new one": {
+			`[{"name": "n", "type": "string", "required": true}]`,
+			`[{"name": "n", "type": "string"}]`},
+		"response 200 body.a.x is promised by the older contract and may be absent from the new one": {
+			`[{"name": "a", "type": "object", "fields": [{"name": "x", "type": "string", "required": true}]}]`,
+			`[{"name": "a", "type": "object", "fields": [{"name": "x", "type": "string"}]}]`},
+		"response 200 body.tags[].k is promised by the older contract and may be absent from the new one": {
+			`[{"name": "tags", "type": "array", "items": {"type": "object", "fields": [{"name": "k", "type": "string", "required": true}]}}]`,
+			`[{"name": "tags", "type": "array", "items": {"type": "object", "fields": [{"name": "k", "type": "string"}]}}]`},
+	} {
+		t.Run(want, func(t *testing.T) {
+			older, next := shapesOf(t, fields[0], fields[1])
+			if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), want) {
+				t.Fatalf("got %v", unresolved)
+			}
+			if problems := CheckMigration(older, next, &Migration{}); len(problems) == 0 {
+				t.Fatal("an empty step passed")
+			}
+		})
+	}
+	older, next := shapesOf(t, `[{"name": "n", "type": "string"}]`, `[{"name": "n", "type": "string", "required": true}]`)
+	if _, unresolved := Conversion(older, next); len(unresolved) != 0 {
+		t.Fatalf("a value made required converts: %v", unresolved)
+	}
+}
+
+func TestAnOptionalListGuardsTheValuesOfItsItems(t *testing.T) {
+	older, next := shapesOf(t,
+		`[{"name": "tags", "type": "array", "items": {"type": "object", "fields": [{"name": "k", "type": "string", "required": true}]}}]`,
+		`[{"name": "tags", "type": "array", "items": {"type": "object", "fields": [{"name": "key", "type": "string", "required": true}]}}]`)
+	if got := strings.Join(CheckMigration(older, next, &Migration{}), "; "); !strings.Contains(got, "body.tags[].k is required whenever body.tags is there") {
+		t.Fatalf("got %q", got)
+	}
+	if paths := ancestorPaths(slices.Values([]string{"body.tags[].key"})); !paths["body.tags"] || !paths["body.tags[]"] || !paths["body"] {
+		t.Fatalf("got %v", paths)
+	}
+}
+
+func TestSameRefusesAnObjectMissingARequiredField(t *testing.T) {
+	has := &Schema{Type: TypeMap, Items: &Schema{Type: TypeObject, Fields: []*Field{{Name: "other", Schema: Schema{Type: TypeString}}}}}
+	needs := &Schema{Type: TypeMap, Items: &Schema{Type: TypeObject, Fields: []*Field{{Name: "id", Required: true, Schema: Schema{Type: TypeString}}}}}
+	if same(has, nil, needs, nil, newCompareBudget()) {
+		t.Fatal("an item without a required field is the same")
+	}
+}
+
+func TestARequestValueMadeRequiredIsNotConverted(t *testing.T) {
+	older := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/notes", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "n", "type": "string"}]}}`)
+	next := parseRevision(t, `{"since": "2026-12-01", "method": "POST", "path": "/notes", "responses": {"204": {}},
+	  "body": {"required": true, "type": "object", "fields": [{"name": "n", "type": "string", "required": true}]},
+	  "mapping": {"calls": [{"name": "app", "method": "POST", "path": "/notes"}]}}`)
+	if _, unresolved := Conversion(older, next); !strings.Contains(strings.Join(unresolved, "; "), "request body.n is required by the new contract and may be absent from the older one") {
+		t.Fatalf("got %v", unresolved)
 	}
 }

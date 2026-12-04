@@ -213,6 +213,13 @@ func (l leaf) needed(holds map[string]bool) bool {
 	return l.required || l.present && holds[l.guard]
 }
 
+// assures reports whether a value with presence p is there whenever a value
+// with presence want must be: always, or whenever a guard at or above want's
+// guard is.
+func (p presence) assures(want presence) bool {
+	return p.required || !want.required && p.present && p.guard != "" && under(want.guard, p.guard)
+}
+
 // maxContractNodes bounds the schemas one walk of a contract visits, so a
 // model that refers to itself cannot make the walk exponential, and
 // maxLeafPath bounds each value's path, so long field names cannot make
@@ -382,23 +389,25 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 		}
 		return out
 	}
-	given := map[string]*Schema{}
+	given := map[string]leaf{}
 	for _, p := range older.Params {
-		given[p.In+"."+p.Name] = resolve(&p.Schema, older.Models)
+		given[p.In+"."+p.Name] = leaf{schema: resolve(&p.Schema, older.Models), presence: presence{required: p.Required, present: p.Required}}
 	}
 	if older.Body != nil {
-		for _, l := range leavesOf("request", &older.Body.Schema, older.Models, true) {
-			given[l.path] = l.schema
+		for _, l := range leavesOf("request", &older.Body.Schema, older.Models, older.Body.Required) {
+			given[l.path] = l
 		}
 	}
 	givenHolds := ancestorPaths(maps.Keys(given))
 	want := func(l leaf) {
-		source := given[l.path]
+		source, found := given[l.path]
 		switch {
-		case source != nil && same(source, older.Models, l.schema, newer.Models, budget):
-			m.Request = append(m.Request, &Rule{To: l.path, From: l.path})
-		case source != nil:
+		case found && !same(source.schema, older.Models, l.schema, newer.Models, budget):
 			unresolved = append(unresolved, "request "+l.path+" has a different type or values in the new contract")
+		case found && l.needed(givenHolds) && !source.assures(l.presence):
+			unresolved = append(unresolved, "request "+l.path+" is required by the new contract and may be absent from the older one")
+		case found:
+			m.Request = append(m.Request, &Rule{To: l.path, From: l.path})
 		case len(l.schema.Default) > 0:
 			m.Request = append(m.Request, &Rule{To: l.path, Value: l.schema.Default})
 		case l.needed(givenHolds):
@@ -430,18 +439,20 @@ func Conversion(older, newer *Revision) (*Mapping, []string) {
 			unresolved = append(unresolved, "response "+status+" has no body in the new contract")
 			continue
 		}
-		returned := map[string]*Schema{}
+		returned := map[string]leaf{}
 		for _, l := range leavesOf("response "+status, answer.Schema, newer.Models, true) {
-			returned[l.path] = l.schema
+			returned[l.path] = l
 		}
 		returnedHolds := ancestorPaths(maps.Keys(returned))
 		for _, l := range leavesOf("response "+status, response.Schema, older.Models, true) {
-			source := returned[l.path]
+			source, found := returned[l.path]
 			switch {
-			case source != nil && same(source, newer.Models, l.schema, older.Models, budget):
-				m.Response[status] = append(m.Response[status], &Rule{To: l.path, From: "response." + l.path})
-			case source != nil:
+			case found && !same(source.schema, newer.Models, l.schema, older.Models, budget):
 				unresolved = append(unresolved, "response "+status+" "+l.path+" has a different type or values in the new contract")
+			case found && l.needed(returnedHolds) && !source.assures(l.presence):
+				unresolved = append(unresolved, "response "+status+" "+l.path+" is promised by the older contract and may be absent from the new one")
+			case found:
+				m.Response[status] = append(m.Response[status], &Rule{To: l.path, From: "response." + l.path})
 			case len(l.schema.Default) > 0:
 				m.Response[status] = append(m.Response[status], &Rule{To: l.path, Value: l.schema.Default})
 			case l.needed(returnedHolds):

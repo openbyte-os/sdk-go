@@ -24,20 +24,17 @@ type coverage struct {
 
 type held struct {
 	schema *Schema
-	// sure is set when the value is always there: required where it came
-	// from, or written by set or default.
-	sure bool
-	// present is set when the value is always there once guard is.
-	present bool
-	guard   string
-	models  map[string]*Schema
+	models map[string]*Schema
+	// presence is when the value is there, carried from where it came. A
+	// value set or default wrote is required.
+	presence
 }
 
 // coverageOf is what a shape with leaves holds before any op runs.
 func coverageOf(leaves []leaf, targetModels map[string]*Schema) *coverage {
 	c := &coverage{leaves: map[string]held{}, targetModels: targetModels}
 	for _, l := range leaves {
-		c.leaves[l.path] = held{schema: l.schema, sure: l.required, present: l.present, guard: l.guard, models: l.models}
+		c.leaves[l.path] = held{schema: l.schema, models: l.models, presence: l.presence}
 	}
 	return c
 }
@@ -134,7 +131,7 @@ func (c *coverage) simulate(base string, ops []*Op, target func(leaf string) *Sc
 			}
 			c.drop(leaf)
 			c.checkBeneath(leaf)
-			c.leaves[leaf] = held{schema: target(leaf), sure: true, models: c.targetModels}
+			c.leaves[leaf] = held{schema: target(leaf), models: c.targetModels, presence: presence{required: true}}
 			c.written = append(c.written, leaf)
 		case op.Remove != "":
 			c.drop(leafPath(base, op.Remove))
@@ -146,7 +143,7 @@ func (c *coverage) simulate(base string, ops []*Op, target func(leaf string) *Sc
 
 func (c *coverage) sureAt(path string) bool {
 	for leaf, h := range c.leaves {
-		if under(leaf, path) && h.sure {
+		if under(leaf, path) && h.required {
 			return true
 		}
 	}
@@ -175,7 +172,7 @@ func (c *coverage) missing(want []leaf) []string {
 		case !needed:
 		case !ok:
 			out = append(out, l.path+" is required"+whenThere(l)+" and the step neither carries it over nor writes it")
-		case !h.sure && (l.required || !h.present || !under(l.guard, h.guard)):
+		case !h.assures(l.presence):
 			out = append(out, l.path+" is required"+whenThere(l)+" but carried over from a value that may be absent")
 		}
 	}
