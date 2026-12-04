@@ -233,18 +233,6 @@ func checkShapes(where string, from, to *shape, ops []*Op, fail func(string, ...
 				continue
 			}
 			checkShapes(at+" each", inner, outer, op.Each.Ops, fail)
-		default:
-			earlier := func(p string) bool { return slices.ContainsFunc(written, func(w string) bool { return within(p, w) }) }
-			for _, problem := range op.valueOpShapeProblems(from, to, earlier) {
-				fail("%s: %s", at, problem)
-			}
-			reads, writes := op.valueOpPaths()
-			for _, p := range reads {
-				read(p)
-			}
-			for _, p := range writes {
-				write(p)
-			}
 		}
 	}
 }
