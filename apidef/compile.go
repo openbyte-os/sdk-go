@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"maps"
 	"slices"
+	"strings"
 )
 
 // CompileOptions describe the document Compile renders.
@@ -14,6 +15,9 @@ type CompileOptions struct {
 	// Server is the base URL callers reach the app's API at, such as
 	// https://api.example/chargehive/catalog.
 	Server string
+	// Releases are the releases cut, which name the first release that holds
+	// each field.
+	Releases []*Release
 }
 
 // The platform components of a compiled document.
@@ -28,7 +32,7 @@ const (
 // OpenAPI 3.1 document: each response body as the data of the platform
 // envelope, with the platform's servers, security, headers and errors.
 func Compile(operations map[string]*Revision, opts CompileOptions) ([]byte, error) {
-	b := &builder{schemas: object{}, typeArrays: true, owners: map[string]string{
+	b := &builder{schemas: object{}, typeArrays: true, releaseOf: firstReleases(opts.Releases), owners: map[string]string{
 		metaComponent: platformOwner, pageMetaComponent: platformOwner, errorComponent: platformOwner, errorResponseComponent: platformOwner,
 	}}
 	paths, err := b.paths(operations, b.compiled)
@@ -68,6 +72,42 @@ func (d *Document) Compile(opts CompileOptions) ([]byte, error) {
 		opts.Version = Latest
 	}
 	return Compile(d.LatestRevisions(), opts)
+}
+
+// firstReleases maps each app version a field was introduced in to the first
+// release that holds a field of it. The fields of one version enter a release
+// together, as every change that adds one is dated the day it is marked.
+func firstReleases(releases []*Release) map[string]string {
+	out := map[string]string{}
+	for _, r := range slices.SortedFunc(slices.Values(releases), func(a, b *Release) int { return strings.Compare(a.Version, b.Version) }) {
+		for id, rev := range r.Operations {
+			if rev == nil {
+				continue
+			}
+			rev.eachSince(id, func(_ string, since *string) {
+				if _, found := out[*since]; !found && *since != "" {
+					out[*since] = r.Version
+				}
+			})
+		}
+	}
+	return out
+}
+
+// introduced notes on a compiled property or parameter the app version that
+// introduced it, and the first release that holds it, null until one is cut.
+func (b *builder) introduced(out object, since string) object {
+	if since == "" || b.releaseOf == nil {
+		return out
+	}
+	var release any
+	if name, ok := b.releaseOf[since]; ok {
+		release = name
+	}
+	out["x-ob-since"] = object{"version": since, "release": release}
+	description, _ := out["description"].(string)
+	out["description"] = strings.TrimSpace(description + " Added in " + since + ".")
+	return out
 }
 
 // compiled renders one revision as OpenAPI 3.1. The app declares its own

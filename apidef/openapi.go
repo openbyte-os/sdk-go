@@ -129,6 +129,9 @@ type builder struct {
 	paged   bool // whether any operation returns a Page
 	// typeArrays writes nullable as a type array, as OpenAPI 3.1 does.
 	typeArrays bool
+	// releaseOf names the first release holding the fields of each app
+	// version. Only OpenAPI 3.1 shows field versions.
+	releaseOf map[string]string
 }
 
 // The platform's own components. platformOwner is never a model digest, so an
@@ -269,7 +272,7 @@ func (b *builder) params(rev *Revision) []any {
 		if p.Deprecated != nil {
 			param["deprecated"] = true
 		}
-		params = append(params, param)
+		params = append(params, b.introduced(param, p.Since))
 	}
 	return params
 }
@@ -376,7 +379,7 @@ func (b *builder) schema(s *Schema) object {
 		properties := object{}
 		var required []string
 		for _, f := range s.Fields {
-			properties[f.Name] = b.schema(&f.Schema)
+			properties[f.Name] = b.introduced(b.schema(&f.Schema), f.Since)
 			if f.Required {
 				required = append(required, f.Name)
 			}

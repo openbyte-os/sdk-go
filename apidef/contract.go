@@ -41,6 +41,8 @@ type Param struct {
 	Name     string `json:"name"`
 	In       string `json:"in"`
 	Required bool   `json:"required,omitempty"`
+	// Since is the app version that introduced it (see FieldVersions).
+	Since string `json:"since,omitempty"`
 	Schema
 }
 
@@ -151,6 +153,8 @@ type EnumValue struct {
 type Field struct {
 	Name     string `json:"name"`
 	Required bool   `json:"required,omitempty"`
+	// Since is the app version that introduced it (see FieldVersions).
+	Since string `json:"since,omitempty"`
 	Schema
 }
 

@@ -128,6 +128,9 @@ func (d *Document) validate(latest bool) error {
 			for _, problem := range rev.problemsIn(d.Format) {
 				fail("%s: %s", at, problem)
 			}
+			for _, problem := range d.sinceProblems(id, rev, latest) {
+				fail("%s: %s", at, problem)
+			}
 			if convert := rev.Mapping; convert != nil && convert.ConvertTo != "" {
 				if !slices.ContainsFunc(op.Revisions, func(later *Revision) bool {
 					return later.Since == convert.ConvertTo && later.Since > rev.Since && !later.Removed
@@ -157,6 +160,25 @@ func (d *Document) appVersionProblem(latest bool) string {
 		return "the latest form of a public API names the app's version, appVersion: " + semver.Rule
 	}
 	return ""
+}
+
+// sinceProblems lists each since of rev that is not a semver version, and in
+// the latest form each that is later than the document's app version.
+func (d *Document) sinceProblems(id string, rev *Revision, latest bool) []string {
+	var out []string
+	rev.eachSince(id, func(key string, since *string) {
+		switch {
+		case *since == "":
+		case !semver.Valid(*since):
+			out = append(out, fmt.Sprintf("%s: since %q is not a semver version: %s", key, *since, semver.Rule))
+		case !latest:
+		case d.AppVersion == "":
+			out = append(out, fmt.Sprintf("%s: since %s is an app version, so the document needs its appVersion to compare it with", key, *since))
+		case semver.Parse(*since).Compare(semver.Parse(d.AppVersion)) > 0:
+			out = append(out, fmt.Sprintf("%s: since %s is later than the app's version, %s", key, *since, d.AppVersion))
+		}
+	})
+	return out
 }
 
 // latestProblems lists how an operation differs from the latest form: a single

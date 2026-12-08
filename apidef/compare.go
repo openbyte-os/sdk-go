@@ -105,6 +105,7 @@ func (c *comparer) contract() {
 			if old.Required != cur.Required {
 				c.add(Breaking, key, "required changed")
 			}
+			c.since(key, old.Since, cur.Since)
 			c.schema(key, &old.Schema, &cur.Schema, true)
 		}
 	}
@@ -170,6 +171,18 @@ func (c *comparer) contract() {
 func (c *comparer) deprecation(path string, a, b *Deprecation) {
 	if (a == nil) != (b == nil) || (a != nil && a.Note != b.Note) {
 		c.add(Docs, path, "deprecation changed")
+	}
+}
+
+// since compares the app version that introduced a field or parameter, which
+// is documentation until it is set, and fixed from then on.
+func (c *comparer) since(path, a, b string) {
+	switch {
+	case a == b:
+	case a == "" || b == "":
+		c.add(Docs, path, "since %q became %q", a, b)
+	default:
+		c.add(Breaking, path, "since %s became %s: the version that introduced it is fixed", a, b)
 	}
 }
 
@@ -259,6 +272,7 @@ func (c *comparer) schema(path string, a, b *Schema, request bool) {
 				if old.Required != cur.Required {
 					c.add(Breaking, sub, "required changed")
 				}
+				c.since(sub, old.Since, cur.Since)
 				c.schema(sub, &old.Schema, &cur.Schema, request)
 			}
 		}
