@@ -9,8 +9,7 @@ import (
 	"time"
 )
 
-// AttachMigrations makes steps the Document's migrations, for a Document built
-// on asOf, as of now. steps are keyed by operation and then by the release
+// AttachMigrations makes steps the Document's migrations, as of now. steps are keyed by operation and then by the release
 // each migrates from. Each becomes the Migrate of the revision that release
 // holds, converting into the revision after it, once it passes CheckMigration
 // and its tests against both.
@@ -18,9 +17,9 @@ import (
 // A step attached earlier that steps no longer names is taken off: its
 // revision gets the conversion generated from the next shape when one can
 // be, and no mapping otherwise.
-func (d *Document) AttachMigrations(steps map[string]map[string]*Migration, now time.Time, asOf Date) error {
+func (d *Document) AttachMigrations(steps map[string]map[string]*Migration, now time.Time) error {
 	d.detachMigrations()
-	plan := Resolve(d, now, asOf)
+	plan := Resolve(d, now)
 	var errs []error
 	attached := map[*Revision]string{}
 	for _, id := range slices.Sorted(maps.Keys(steps)) {

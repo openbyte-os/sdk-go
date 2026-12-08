@@ -189,17 +189,17 @@ func TestResolveMonthlyReleases(t *testing.T) {
 		return strings.Join(out, " ")
 	}
 
-	october := Resolve(doc, day("2026-10-31"), "2027-01-01")
+	october := Resolve(doc, day("2026-10-31"))
 	if len(october.Releases) != 0 {
 		t.Fatalf("nothing is released before the first of the month: %s", versions(october))
 	}
 
-	november := Resolve(doc, day("2026-11-01"), "2027-01-01")
+	november := Resolve(doc, day("2026-11-01"))
 	if versions(november) != "2026-11" || fieldNames(november.Newest().Operations["listProducts"]) != "id,name" {
 		t.Fatalf("november: %s", versions(november))
 	}
 
-	december := Resolve(doc, day("2026-12-01"), "2027-01-01")
+	december := Resolve(doc, day("2026-12-01"))
 	if versions(december) != "2026-11 2026-12" {
 		t.Fatalf("a breaking change cuts a new version: %s", versions(december))
 	}
@@ -210,7 +210,7 @@ func TestResolveMonthlyReleases(t *testing.T) {
 		t.Fatalf("the older version keeps its shape: %s", got)
 	}
 
-	january := Resolve(doc, day("2027-01-15"), "2027-01-01")
+	january := Resolve(doc, day("2027-01-15"))
 	if versions(january) != "2026-11 2026-12" {
 		t.Fatalf("additive changes do not cut a version: %s", versions(january))
 	}
@@ -225,25 +225,25 @@ func TestResolveMonthlyReleases(t *testing.T) {
 	}
 }
 
-func TestResolveHoldsUntilTheBuildIsNewEnough(t *testing.T) {
-	doc := history(t)
-	plan := Resolve(doc, day("2026-12-05"), "2026-11-17")
-	if plan.Held != "2026-12" || len(plan.Releases) != 1 {
-		t.Fatalf("a build from the cut-off day cannot cut December: held %q, %d releases", plan.Held, len(plan.Releases))
-	}
-	if plan := Resolve(doc, day("2026-12-05"), "2026-11-18"); plan.Held != "" || len(plan.Releases) != 2 {
-		t.Fatalf("a build from the day after can: held %q, %d releases", plan.Held, len(plan.Releases))
+func TestResolveTakesWhatWasMarkedByTheCutOff(t *testing.T) {
+	for marked, releases := range map[Date]int{"2026-11-17": 2, "2026-11-18": 1} {
+		doc := &Document{Format: Format}
+		apply(t, doc, "listProducts", listProducts(field("id", TypeID, true), field("name", TypeString, true)), "2026-10-05")
+		apply(t, doc, "listProducts", listProducts(field("id", TypeID, true), field("title", TypeString, true)), marked)
+		if plan := Resolve(doc, day("2026-12-01")); len(plan.Releases) != releases {
+			t.Errorf("marked %s: %d releases on 1 December, want %d", marked, len(plan.Releases), releases)
+		}
 	}
 }
 
-func TestEnvironmentsOnDifferentBuildsAgree(t *testing.T) {
+func TestEnvironmentsWithDifferentMarksAgree(t *testing.T) {
 	older := &Document{Format: Format}
 	a := listProducts(field("id", TypeID, true), field("name", TypeString, true))
 	b := listProducts(field("id", TypeID, true), field("title", TypeString, true))
 	apply(t, older, "listProducts", a, "2026-10-05")
 	apply(t, older, "listProducts", b, "2026-11-10")
 
-	// Production still runs the build from 18 November. Sandbox runs one from
+	// Production last marked a version on 10 November. Sandbox marked one on
 	// 25 November, in which listProducts changed again.
 	newer := older.Clone()
 	c := listProducts(field("id", TypeID, true), field("label", TypeString, true))
@@ -252,8 +252,8 @@ func TestEnvironmentsOnDifferentBuildsAgree(t *testing.T) {
 		t.Fatal(problems)
 	}
 
-	production := Resolve(older, day("2026-12-01"), "2026-11-18")
-	sandbox := Resolve(newer, day("2026-12-01"), "2026-11-25")
+	production := Resolve(older, day("2026-12-01"))
+	sandbox := Resolve(newer, day("2026-12-01"))
 	if len(production.Releases) != 2 || len(sandbox.Releases) != 2 {
 		t.Fatalf("releases: %d and %d", len(production.Releases), len(sandbox.Releases))
 	}
@@ -289,7 +289,7 @@ func TestRemovedOperationStaysInEarlierReleases(t *testing.T) {
 	if err := doc.Remove("createProduct", "2027-02-03"); err != nil {
 		t.Fatal(err)
 	}
-	plan := Resolve(doc, day("2027-03-01"), "2027-03-01")
+	plan := Resolve(doc, day("2027-03-01"))
 	if plan.Newest().Version != "2027-03" || plan.Newest().Operations["createProduct"] != nil {
 		t.Fatalf("removal cuts a version without the operation: %s", plan.Newest().Version)
 	}
@@ -395,7 +395,7 @@ func TestMissingSources(t *testing.T) {
 }
 
 func TestOpenAPI(t *testing.T) {
-	plan := Resolve(history(t), day("2027-01-15"), "2027-01-15")
+	plan := Resolve(history(t), day("2027-01-15"))
 	raw, err := plan.Release("2026-12").OpenAPI("Catalog API")
 	if err != nil {
 		t.Fatal(err)

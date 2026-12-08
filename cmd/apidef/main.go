@@ -133,7 +133,7 @@ func run(args []string, now time.Time) error {
 		if err := doc.Validate(); err != nil {
 			return err
 		}
-		plan := apidef.Resolve(doc, now, today)
+		plan := apidef.Resolve(doc, now)
 		if command == "releases" {
 			for _, release := range plan.Releases {
 				fmt.Printf("%s  %d operations\n", release.Version, len(release.Operations))

@@ -50,7 +50,7 @@ func TestDraftStaysHiddenUntilItIsMadeLive(t *testing.T) {
 		t.Fatalf("an unfinished draft makes the document invalid: %v", err)
 	}
 	now := time.Date(2027, 3, 1, 0, 0, 0, 0, time.UTC)
-	if len(doc.LatestRevisions()) != 0 || len(Resolve(doc, now, DateOf(now)).Releases) != 0 {
+	if len(doc.LatestRevisions()) != 0 || len(Resolve(doc, now).Releases) != 0 {
 		t.Fatal("a draft is visible in latest or a release")
 	}
 	checks := doc.Operations["listProducts"].Checklist(ctx, nil)

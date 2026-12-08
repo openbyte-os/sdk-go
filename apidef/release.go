@@ -15,9 +15,6 @@ type Release struct {
 // Plan is every release a Document resolves to.
 type Plan struct {
 	Releases []*Release `json:"releases"` // oldest first
-	// Held names the month whose cut is waiting for a definition built after
-	// that month's cut-off. Nothing from that month onward has been applied.
-	Held string `json:"held,omitempty"`
 }
 
 // Release returns the release called version, or nil.
@@ -46,11 +43,10 @@ func (p Plan) Newest() *Release {
 // in place by each release that holds their predecessor, and operations that
 // are new join the newest release.
 //
-// asOf is the day the Document was built. A month is applied only when asOf is
-// later than its cut-off, since only then is every eligible revision frozen;
-// an environment running an older build holds that month until it is deployed.
-// Given that, the result depends on the Document and the calendar alone.
-func Resolve(doc *Document, now time.Time, asOf Date) Plan {
+// The platform dates each revision on the day it is marked latest, so a
+// revision eligible for a month's cut was marked at least SoakDays before it.
+// The result depends on the Document and the calendar alone.
+func Resolve(doc *Document, now time.Time) Plan {
 	var plan Plan
 	var earliest Date
 	for _, op := range doc.Operations {
@@ -76,10 +72,6 @@ func Resolve(doc *Document, now time.Time, asOf Date) Plan {
 
 	for month := firstCut(earliest); !month.After(now); month = month.AddDate(0, 1, 0) {
 		limit := cutoff(month)
-		if asOf <= limit {
-			plan.Held = month.Format("2006-01")
-			break
-		}
 		eligible := map[string]int{}
 		for _, id := range ids {
 			eligible[id] = -1

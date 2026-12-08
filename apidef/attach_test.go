@@ -19,15 +19,12 @@ func releasedGetOffer(t *testing.T) (*Document, *Revision, *Revision) {
 	return doc, older, next
 }
 
-var (
-	attachNow  = time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
-	attachAsOf = Date("2027-01-01")
-)
+var attachNow = time.Date(2027, 1, 2, 0, 0, 0, 0, time.UTC)
 
 func TestAttachMigrationsToTheRevisionAReleaseHolds(t *testing.T) {
 	doc, older, next := releasedGetOffer(t)
 	step := parseStep(t, getOfferStep)
-	if err := doc.AttachMigrations(map[string]map[string]*Migration{"getOffer": {"2026-11": step}}, attachNow, attachAsOf); err != nil {
+	if err := doc.AttachMigrations(map[string]map[string]*Migration{"getOffer": {"2026-11": step}}, attachNow); err != nil {
 		t.Fatal(err)
 	}
 	if older.Mapping == nil || older.Mapping.ConvertTo != next.Since || older.Mapping.Migrate == nil || older.Mapping.Generated {
@@ -61,7 +58,7 @@ func TestAttachMigrationsRefuses(t *testing.T) {
 					parsed[id][from] = parseStep(t, raw)
 				}
 			}
-			if err := doc.AttachMigrations(parsed, attachNow, attachAsOf); err == nil || !strings.Contains(err.Error(), want) {
+			if err := doc.AttachMigrations(parsed, attachNow); err == nil || !strings.Contains(err.Error(), want) {
 				t.Fatalf("got %v, want %q", err, want)
 			}
 		})
@@ -71,7 +68,7 @@ func TestAttachMigrationsRefuses(t *testing.T) {
 func TestAttachMigrationsTakesOffAStepNoLongerServed(t *testing.T) {
 	doc, older, next := releasedGetOffer(t)
 	older.Mapping = &Mapping{ConvertTo: next.Since, Migrate: parseStep(t, getOfferStep)}
-	if err := doc.AttachMigrations(nil, attachNow, attachAsOf); err != nil {
+	if err := doc.AttachMigrations(nil, attachNow); err != nil {
 		t.Fatal(err)
 	}
 	if older.Mapping != nil {
@@ -80,7 +77,7 @@ func TestAttachMigrationsTakesOffAStepNoLongerServed(t *testing.T) {
 
 	older.Responses["200"].Schema.Fields[1].Schema = next.Responses["200"].Schema.Fields[1].Schema
 	older.Mapping = &Mapping{ConvertTo: next.Since, Migrate: parseStep(t, `{"upgradeRequest": [{"rename": {"from": "$query.mode", "to": "$query.view"}}]}`)}
-	if err := doc.AttachMigrations(nil, attachNow, attachAsOf); err != nil {
+	if err := doc.AttachMigrations(nil, attachNow); err != nil {
 		t.Fatal(err)
 	}
 	if older.Mapping == nil || !older.Mapping.Generated || older.Mapping.Migrate != nil {
