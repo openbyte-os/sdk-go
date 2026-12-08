@@ -59,7 +59,7 @@ const FileQuery = "file"
 // app.PathAPI. built is the app's build time, and files are the WASM
 // transformers the definition names.
 func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error) {
-	doc, err := Parse(raw)
+	doc, body, err := servedBody(raw, DateOf(built))
 	if err != nil {
 		return nil, err
 	}
@@ -72,10 +72,6 @@ func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error)
 		if transformers[name] == nil {
 			return nil, fmt.Errorf("api definition: WASM transformer %s is named and not provided", name)
 		}
-	}
-	body, err := json.Marshal(Served{Built: DateOf(built), Document: doc})
-	if err != nil {
-		return nil, err
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -96,4 +92,34 @@ func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write(body)
 	}), nil
+}
+
+// servedBody is what Handler serves for raw, built on built: an FormatAPI
+// document as the app wrote it, or the latest form of an older one.
+func servedBody(raw []byte, built Date) (*Document, []byte, error) {
+	var head struct {
+		Format string `json:"format"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return nil, nil, fmt.Errorf("api definition: %w", err)
+	}
+	if head.Format != FormatAPI {
+		doc, err := Parse(raw)
+		if err != nil {
+			return nil, nil, err
+		}
+		body, err := json.Marshal(Served{Built: built, Document: doc})
+		return doc, body, err
+	}
+	api := &API{}
+	if err := json.Unmarshal(raw, api); err != nil {
+		return nil, nil, fmt.Errorf("api definition: %w", err)
+	}
+	doc, err := LatestOf(api.Source())
+	if err != nil {
+		return nil, nil, fmt.Errorf("api definition: %w", err)
+	}
+	api.Built = built
+	body, err := json.Marshal(api)
+	return doc, body, err
 }

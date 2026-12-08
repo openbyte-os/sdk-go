@@ -15,8 +15,14 @@ import (
 	"time"
 )
 
-// Format identifies the Document layout.
+// Format identifies the Document layout: public operations whose mappings
+// call the app's own endpoints.
 const Format = "openbyte.api/1"
+
+// FormatAPI identifies a Document whose operations are the app's own
+// endpoints, called as declared: there is no mapping, and names are
+// snake_case.
+const FormatAPI = "openbyte.api/2"
 
 // Latest is the version name that selects the newest revision of every
 // operation, released or not.
@@ -41,7 +47,10 @@ type Document struct {
 	// AppVersion is the app's semver version of its API, which an app serves
 	// beside its latest form. Each change to the public operations, or to the
 	// app endpoints their mappings call, needs a higher one.
-	AppVersion string                `json:"appVersion,omitempty"`
+	AppVersion string `json:"appVersion,omitempty"`
+	// BasePath is where an FormatAPI app mounts its endpoints: the platform
+	// calls an operation at BasePath followed by its path.
+	BasePath   string                `json:"basePath,omitempty"`
 	Operations map[string]*Operation `json:"operations"`
 	// App describes the app's own API: the endpoints transformers call,
 	// keyed by name. It is the app's to change, so it has no history.
@@ -127,8 +136,9 @@ func (l *RateLimit) String() string { return fmt.Sprintf("%d per %s", l.Requests
 // Document, dating whatever changed.
 type Source struct {
 	Format string `json:"format"`
-	// AppVersion is served as the Document's AppVersion.
+	// AppVersion and BasePath are served as the Document's.
 	AppVersion string               `json:"appVersion,omitempty"`
+	BasePath   string               `json:"basePath,omitempty"`
 	Models     map[string]*Schema   `json:"models,omitempty"`
 	Operations map[string]*Revision `json:"operations,omitempty"`
 	// App describes the app's own API, which a public API can be made from.

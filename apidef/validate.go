@@ -14,6 +14,7 @@ import (
 
 var (
 	camelCase   = regexp.MustCompile(`^[a-z][a-zA-Z0-9]*$`)
+	snakeCase   = regexp.MustCompile(`^[a-z][a-z0-9]*(_[a-z0-9]+)*$`)
 	modelName   = regexp.MustCompile(`^[A-Z][a-zA-Z0-9]*$`)
 	headerName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 	errorCode   = regexp.MustCompile(`^[a-z][a-z0-9_]*$`)
@@ -55,8 +56,11 @@ func (d *Document) ValidateLatest() error { return d.validate(true) }
 func (d *Document) validate(latest bool) error {
 	var errs []error
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
-	if d.Format != Format {
-		fail("format must be %q", Format)
+	if d.Format != Format && d.Format != FormatAPI {
+		fail("format must be %q or %q", Format, FormatAPI)
+	}
+	if d.Format == FormatAPI && (len(d.App) > 0 || len(d.Enums) > 0) {
+		fail("an %s document is the app's own API: it has no app section or enum translations", FormatAPI)
 	}
 	if problem := d.appVersionProblem(latest); problem != "" {
 		fail("%s", problem)
@@ -118,7 +122,7 @@ func (d *Document) validate(latest bool) error {
 			if rev.Removed {
 				continue
 			}
-			for _, problem := range rev.problems() {
+			for _, problem := range rev.problemsIn(d.Format) {
 				fail("%s: %s", at, problem)
 			}
 			if convert := rev.Mapping; convert != nil && convert.ConvertTo != "" {
@@ -212,7 +216,24 @@ func (r *Revision) Validate() error {
 	return errors.Join(errs...)
 }
 
-func (r *Revision) problems() []string {
+func (r *Revision) problems() []string { return r.problemsIn(Format) }
+
+// naming is how a document format spells field and parameter names.
+type naming struct {
+	pattern *regexp.Regexp
+	style   string
+}
+
+func namingOf(format string) naming {
+	if format == FormatAPI {
+		return naming{snakeCase, "snake_case"}
+	}
+	return naming{camelCase, "camelCase"}
+}
+
+// problemsIn lists what is wrong with the revision in a document of format.
+func (r *Revision) problemsIn(format string) []string {
+	names := namingOf(format)
 	var out []string
 	fail := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
 	c := &r.Contract
@@ -235,7 +256,7 @@ func (r *Revision) problems() []string {
 		}
 	}
 	for name, model := range c.Models {
-		c.checkSchema("model "+name, model, fail)
+		c.checkSchema(names, "model "+name, model, fail)
 	}
 
 	inPath := map[string]bool{}
@@ -248,15 +269,15 @@ func (r *Revision) problems() []string {
 		seen[strings.ToLower(key)] = true
 		switch p.In {
 		case InQuery:
-			if !camelCase.MatchString(p.Name) {
-				fail("%s: names are camelCase", key)
+			if !names.pattern.MatchString(p.Name) {
+				fail("%s: names are %s", key, names.style)
 			}
-			if c.Paginated && (p.Name == ParamLimit || p.Name == ParamCursor) {
+			if format == Format && c.Paginated && (p.Name == ParamLimit || p.Name == ParamCursor) {
 				fail("%s: provided by the platform on a paginated operation", key)
 			}
 		case InPath:
-			if !camelCase.MatchString(p.Name) {
-				fail("%s: names are camelCase", key)
+			if !names.pattern.MatchString(p.Name) {
+				fail("%s: names are %s", key, names.style)
 			}
 			if !p.Required {
 				fail("%s: path parameters are required", key)
@@ -269,7 +290,7 @@ func (r *Revision) problems() []string {
 		default:
 			fail("%s: in must be query, path or header", key)
 		}
-		c.checkSchema(key, &p.Schema, fail)
+		c.checkSchema(names, key, &p.Schema, fail)
 	}
 	for _, match := range placeholder.FindAllStringSubmatch(c.Path, -1) {
 		if !inPath[match[1]] {
@@ -285,7 +306,7 @@ func (r *Revision) problems() []string {
 		if c.Method == http.MethodGet {
 			fail("body: a GET operation has no body")
 		}
-		c.checkSchema("body", &c.Body.Schema, fail)
+		c.checkSchema(names, "body", &c.Body.Schema, fail)
 	}
 
 	success := false
@@ -297,11 +318,18 @@ func (r *Revision) problems() []string {
 		}
 		success = success || code < 300
 		if response.Schema != nil {
-			c.checkSchema("response."+status, response.Schema, fail)
+			c.checkSchema(names, "response."+status, response.Schema, fail)
 		}
 	}
 	if !success {
 		fail("responses: at least one 2xx response is required")
+	}
+	if format == FormatAPI && c.Paginated {
+		for _, name := range []string{ParamLimit, ParamCursor} {
+			if !slices.ContainsFunc(c.Params, func(p *Param) bool { return p.In == InQuery && p.Name == name }) {
+				fail("paginated: declares the query parameter %s, which the app reads", name)
+			}
+		}
 	}
 	if c.Paginated {
 		list := c.Responses["200"]
@@ -321,13 +349,16 @@ func (r *Revision) problems() []string {
 		}
 	}
 
+	if m := r.Mapping; m != nil && format == FormatAPI && (m.Calls != nil || m.Request != nil || m.Response != nil || m.Errors != nil || m.Wasm != "" || m.Hooks != "") {
+		fail("mapping: an %s operation is the app's own endpoint, so it maps nothing; only migrations serve its older revisions", FormatAPI)
+	}
 	if m := r.Mapping; m != nil {
-		names := map[string]bool{}
+		calls := map[string]bool{}
 		for _, call := range m.Calls {
-			if !camelCase.MatchString(call.Name) || names[call.Name] || call.Name == "context" {
+			if !camelCase.MatchString(call.Name) || calls[call.Name] || call.Name == "context" {
 				fail("mapping call %q: names are unique and camelCase", call.Name)
 			}
-			names[call.Name] = true
+			calls[call.Name] = true
 			if !slices.Contains(append(methods, http.MethodHead), call.Method) || !strings.HasPrefix(call.Path, "/") {
 				fail("mapping call %q: needs a method and an app-relative path", call.Name)
 			}
@@ -344,7 +375,7 @@ func (r *Revision) problems() []string {
 			if !codes[rule.Code] {
 				fail("mapping error %d: %q is not a declared error code", rule.Status, rule.Code)
 			}
-			if rule.Call != "" && !names[rule.Call] {
+			if rule.Call != "" && !calls[rule.Call] {
 				fail("mapping error %d: unknown call %q", rule.Status, rule.Call)
 			}
 		}
@@ -395,7 +426,7 @@ func checkRules(where string, rules []*Rule, fail func(string, ...any)) {
 	}
 }
 
-func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)) {
+func (c *Contract) checkSchema(names naming, path string, s *Schema, fail func(string, ...any)) {
 	if !slices.Contains(types, s.Type) {
 		fail("%s: unknown type %q", path, s.Type)
 		return
@@ -420,16 +451,16 @@ func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)
 			fail("%s: an enum needs at least one value", path)
 		}
 	case TypeObject:
-		names := map[string]bool{}
+		seen := map[string]bool{}
 		for _, f := range s.Fields {
-			if !camelCase.MatchString(f.Name) {
-				fail("%s.%s: names are camelCase", path, f.Name)
+			if !names.pattern.MatchString(f.Name) {
+				fail("%s.%s: names are %s", path, f.Name, names.style)
 			}
-			if names[f.Name] {
+			if seen[f.Name] {
 				fail("%s.%s: declared twice", path, f.Name)
 			}
-			names[f.Name] = true
-			c.checkSchema(path+"."+f.Name, &f.Schema, fail)
+			seen[f.Name] = true
+			c.checkSchema(names, path+"."+f.Name, &f.Schema, fail)
 		}
 		if s.Keyed != "" {
 			key := s.Field(s.Keyed)
@@ -452,7 +483,7 @@ func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)
 		if s.Type == TypeMap {
 			suffix = "{}"
 		}
-		c.checkSchema(path+suffix, s.Items, fail)
+		c.checkSchema(names, path+suffix, s.Items, fail)
 	case TypeOneOf:
 		if s.Discriminator == "" || len(s.Variants) == 0 {
 			fail("%s: oneOf needs a discriminator and variants", path)
@@ -462,7 +493,7 @@ func (c *Contract) checkSchema(path string, s *Schema, fail func(string, ...any)
 			if object := resolve(variant, c.Models); object == nil || object.Type != TypeObject || object.Field(s.Discriminator) == nil {
 				fail("%s: each variant is an object with the %q field", sub, s.Discriminator)
 			}
-			c.checkSchema(sub, variant, fail)
+			c.checkSchema(names, sub, variant, fail)
 		}
 	}
 }
