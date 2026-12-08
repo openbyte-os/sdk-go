@@ -354,7 +354,7 @@ func (r *Revision) problemsIn(format string) []string {
 
 	codes := map[string]bool{}
 	for _, e := range c.Errors {
-		if !errorCode.MatchString(e.Code) || codes[e.Code] {
+		if !errorCode.MatchString(e.Code) || format == FormatAPI && !snakeCase.MatchString(e.Code) || codes[e.Code] {
 			fail("error.%s: codes are unique snake_case words", e.Code)
 		}
 		codes[e.Code] = true

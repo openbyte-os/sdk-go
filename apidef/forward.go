@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 )
 
 // Option changes how Execute and ErrorResult serve a call.
@@ -41,12 +42,20 @@ func (x *execution) forwardCall(rev *Revision, roots map[string]any) (*outcome, 
 		Query: url.Values{}, Headers: http.Header{}, AppVersion: rev.AppVersion,
 	}
 	params, _ := roots["path"].(map[string]any)
+	var unplaceable string
 	path := placeholder.ReplaceAllStringFunc(rev.Path, func(match string) string {
 		name := match[1 : len(match)-1]
 		value, _ := text(params[name])
+		if value == "." || value == ".." || strings.ContainsAny(value, "/\\?#") {
+			unplaceable = name
+		}
 		call.PathParams[name] = value
 		return url.PathEscape(value)
 	})
+	if unplaceable != "" {
+		return nil, &Error{Status: http.StatusBadRequest, Code: CodeValidationFailed, Message: "The path parameter " + unplaceable + " cannot hold a slash, ?, # or a dot segment.",
+			Fields: []FieldError{{Param: "path." + unplaceable, Code: FieldInvalid, Message: "cannot be placed in a path"}}}
+	}
 	call.Path = x.forward.basePath + path
 	query, _ := roots["query"].(map[string]any)
 	for name, value := range query {
@@ -63,16 +72,12 @@ func (x *execution) forwardCall(rev *Revision, roots map[string]any) (*outcome, 
 		}
 	}
 	if body, has := roots["body"]; has {
-		raw, isRaw := body.(rawBody)
-		if !isRaw {
-			encoded, err := json.Marshal(body)
-			if err != nil {
-				return nil, upstream("the request could not be encoded: %v", err)
-			}
-			raw = encoded
-			call.Headers.Set("Content-Type", "application/json")
+		raw, err := encodeBody(rev.Body, body)
+		if err != nil {
+			return nil, upstream("the request could not be encoded: %v", err)
 		}
 		call.Body = raw
+		call.Headers.Set("Content-Type", contentType(rev.Body.ContentType))
 	}
 	reply, err := x.send(call)
 	if err != nil {
@@ -165,4 +170,30 @@ func errorEnvelope(public *Error, traceID string) object {
 		body["doc_url"] = public.DocURL
 	}
 	return object{"error": body, "meta": object{"trace_id": traceID}}
+}
+
+// encodeBody writes a checked request body as its contract's content type
+// declares: JSON, a form, or the bytes the caller sent.
+func encodeBody(declared *Body, body any) ([]byte, error) {
+	switch value := body.(type) {
+	case rawBody:
+		return value, nil
+	case string:
+		if !isJSON(declared.ContentType) {
+			return []byte(value), nil
+		}
+	}
+	if isJSON(declared.ContentType) {
+		return json.Marshal(body)
+	}
+	form := url.Values{}
+	fields, _ := body.(map[string]any)
+	for name, value := range fields {
+		for _, v := range listOf(value) {
+			if s, ok := text(v); ok {
+				form.Add(name, s)
+			}
+		}
+	}
+	return []byte(form.Encode()), nil
 }

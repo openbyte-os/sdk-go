@@ -64,10 +64,12 @@ func TestAnAPIIsSnakeCaseAndForwardedAsDeclared(t *testing.T) {
 		raw  []byte
 		want string
 	}{
-		"camelCase field": {apiWith(t, `{"name": "display_name"`, `{"name": "displayName"`), "names are snake_case"},
-		"camelCase param": {apiWith(t, `"name": "status"`, `"name": "offerStatus"`), "names are snake_case"},
-		"no cursor":       {apiWith(t, `{"name": "cursor", "in": "query", "type": "string"},`, ``), "declares the query parameter cursor"},
-		"a mapping":       {apiWith(t, `"resource": "offers",`, `"resource": "offers", "mapping": {"calls": [{"name": "list", "method": "GET", "path": "/x"}]},`), "calls nothing"},
+		"camelCase field":     {apiWith(t, `{"name": "display_name"`, `{"name": "displayName"`), "names are snake_case"},
+		"camelCase param":     {apiWith(t, `"name": "status"`, `"name": "offerStatus"`), "names are snake_case"},
+		"doubled underscore":  {apiWith(t, `"invalid_cursor"`, `"invalid__cursor"`), "codes are unique snake_case words"},
+		"trailing underscore": {apiWith(t, `"invalid_cursor"`, `"invalid_cursor_"`), "codes are unique snake_case words"},
+		"no cursor":           {apiWith(t, `{"name": "cursor", "in": "query", "type": "string"},`, ``), "declares the query parameter cursor"},
+		"a mapping":           {apiWith(t, `"resource": "offers",`, `"resource": "offers", "mapping": {"calls": [{"name": "list", "method": "GET", "path": "/x"}]},`), "calls nothing"},
 	} {
 		if name == "a mapping" {
 			// Endpoint has no mapping field: the platform can never be handed one.

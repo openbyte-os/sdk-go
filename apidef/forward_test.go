@@ -140,3 +140,44 @@ func TestAMappedDefinitionKeepsItsWireShape(t *testing.T) {
 		t.Errorf("the forwarded error envelope: %v", wrapped)
 	}
 }
+
+func TestAForwardedBodyKeepsItsDeclaredType(t *testing.T) {
+	served, err := ParseServed([]byte(`{
+  "format": "openbyte.api/2", "appVersion": "2.0.0", "basePath": "/api",
+  "operations": {
+    "submitForm": {"method": "POST", "path": "/v1/forms",
+      "body": {"required": true, "contentType": "application/x-www-form-urlencoded", "type": "object", "fields": [
+        {"name": "name", "type": "string", "required": true}, {"name": "count", "type": "integer"}]},
+      "responses": {"204": {}}},
+    "submitNote": {"method": "POST", "path": "/v1/notes",
+      "body": {"required": true, "contentType": "text/plain", "type": "string"},
+      "responses": {"204": {}}}
+  }
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	empty := func(*BackendCall) *BackendReply { return &BackendReply{Status: 204} }
+	_, calls, err := forward(t, served.Document, "submitForm", &Request{Body: []byte(`name=Spring&count=2`)}, empty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	form, _ := url.ParseQuery(string(calls[0].Body))
+	if calls[0].Headers.Get("Content-Type") != "application/x-www-form-urlencoded" || form.Get("name") != "Spring" || form.Get("count") != "2" {
+		t.Errorf("the form reached the app as %s %s", calls[0].Headers.Get("Content-Type"), calls[0].Body)
+	}
+	_, calls, err = forward(t, served.Document, "submitNote", &Request{Body: []byte("a note\n")}, empty)
+	if err != nil || calls[0].Headers.Get("Content-Type") != "text/plain" || string(calls[0].Body) != "a note\n" {
+		t.Errorf("the note reached the app as %s %q: %v", calls[0].Headers.Get("Content-Type"), calls[0].Body, err)
+	}
+}
+
+func TestAPathValueThatCannotBePlacedIsRefused(t *testing.T) {
+	doc := catalogAPI(t)
+	for _, id := range []string{"..", ".", "a/b", "a?b", "a#b", `a\b`} {
+		_, calls, err := forward(t, doc, "getOffer", &Request{Path: map[string]string{"id": id}}, func(*BackendCall) *BackendReply { return jsonReply(200, `{}`) })
+		if public := PublicError(err); public.Status != 400 || public.Code != CodeValidationFailed || len(calls) != 0 {
+			t.Errorf("id %q: %d %s, %d calls", id, public.Status, public.Code, len(calls))
+		}
+	}
+}
