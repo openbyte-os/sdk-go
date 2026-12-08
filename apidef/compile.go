@@ -96,11 +96,12 @@ func firstReleases(releases []*Release) map[string]string {
 // introduced notes on a compiled property or parameter the app version that
 // introduced it, and the first release that holds it, null until one is cut.
 func (b *builder) introduced(out object, since *string) object {
-	if *since == "" || b.releaseOf == nil {
+	key, versioned := b.sinceKeys[since]
+	if *since == "" || b.releaseOf == nil || !versioned {
 		return out
 	}
 	var release any
-	if name, ok := b.releaseOf[b.sinceKeys[since]]; ok {
+	if name, ok := b.releaseOf[key]; ok {
 		release = name
 	}
 	out["x-ob-since"] = object{"version": *since, "release": release}

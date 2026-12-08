@@ -303,3 +303,51 @@ func TestAFieldVersionLeavesServingAlone(t *testing.T) {
 		}
 	}
 }
+
+// A document pulled in the public-operations layout is not checked as a
+// latest form first, so FieldVersions holds each since to the rules itself.
+func TestFieldVersionsChecksEachSinceItself(t *testing.T) {
+	for since, want := range map[string]string{
+		"2.2.0": "model Offer.region: since 2.2.0 is later than the version pulled, 2.1.0",
+		"x\ny":  `model Offer.region: since "x\ny" is not a semver version`,
+	} {
+		served := versionedAPI(t, "2.1.0", "", `{"name": "id", "type": "id", "required": true}, {"name": "region", "type": "string"}`)
+		served.Operations["getOffer"].Latest().Models["Offer"].Fields[1].Since = since
+		if problems := FieldVersions(markedAt(t), served, "2.1.0"); len(problems) != 1 || !strings.HasPrefix(problems[0], want) {
+			t.Errorf("since %q: %q", since, problems)
+		}
+	}
+}
+
+func TestFieldVersionsListsAFewProblems(t *testing.T) {
+	var fields []string
+	for i := range maxProblems + 1 {
+		fields = append(fields, fmt.Sprintf(`{"name": "f%d", "type": "string", "since": "1.0.0"}`, i))
+	}
+	served := versionedAPI(t, "2.1.0", "", strings.Join(fields, ", "))
+	problems := FieldVersions(markedAt(t), served, "2.1.0")
+	if len(problems) != maxProblems+1 || problems[maxProblems] != "and 1 more" {
+		t.Errorf("%d problems: %q", len(problems), problems)
+	}
+}
+
+// Fields nested deeper than maxSchemaDepth carry no version.
+func TestADeepFieldIsNotVersioned(t *testing.T) {
+	field := `{"name": "leaf", "type": "string", "since": "2.0.0"}`
+	for range maxSchemaDepth + 1 {
+		field = `{"name": "nest", "type": "object", "fields": [` + field + `]}`
+	}
+	doc := versionedAPI(t, "2.0.0", "", field)
+	if problems := FieldVersions(nil, doc, "2.0.0"); problems != nil {
+		t.Fatal(problems)
+	}
+	for key := range sinces(doc) {
+		if strings.HasSuffix(key, ".leaf") {
+			t.Errorf("%s is versioned", key)
+		}
+	}
+	raw, err := doc.Compile(CompileOptions{Title: "Catalog"})
+	if err != nil || strings.Count(string(raw), "x-ob-since") != maxSchemaDepth+2 {
+		t.Errorf("%d field versions shown: %v", strings.Count(string(raw), "x-ob-since"), err)
+	}
+}
