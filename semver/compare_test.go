@@ -41,3 +41,9 @@ func TestCompare(t *testing.T) {
 		t.Errorf("build metadata counted: %d", got)
 	}
 }
+
+func TestRuleNamesTheLimits(t *testing.T) {
+	if !strings.Contains(Rule, "65535") || !strings.Contains(Rule, "128") || Valid("1.0.70000") {
+		t.Errorf("rule %q", Rule)
+	}
+}

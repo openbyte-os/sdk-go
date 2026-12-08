@@ -145,9 +145,9 @@ func (d *Document) validate(latest bool) error {
 func (d *Document) appVersionProblem(latest bool) string {
 	switch {
 	case d.AppVersion != "" && !semver.Valid(d.AppVersion):
-		return fmt.Sprintf("appVersion %q is not a semver version, such as 1.4.0", d.AppVersion)
+		return fmt.Sprintf("appVersion %q is not a semver version: %s", d.AppVersion, semver.Rule)
 	case latest && d.AppVersion == "" && len(d.Operations) > 0:
-		return "the latest form of a public API names the app's version, appVersion, such as 1.4.0"
+		return "the latest form of a public API names the app's version, appVersion: " + semver.Rule
 	}
 	return ""
 }

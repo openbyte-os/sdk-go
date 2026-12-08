@@ -2,12 +2,19 @@ package semver
 
 import (
 	"cmp"
+	"fmt"
 	"strconv"
 	"strings"
 )
 
 // MaxLength bounds a version, which travels in a header on every call.
 const MaxLength = 128
+
+// MaxNumber is the largest major, minor or patch number Version holds.
+const MaxNumber = 1<<16 - 1
+
+// Rule describes what Valid accepts, for messages that refuse a version.
+var Rule = fmt.Sprintf("MAJOR.MINOR.PATCH, each at most %d, with an optional -pre-release and +build, at most %d characters, such as 1.4.0", MaxNumber, MaxLength)
 
 // Valid reports whether input is a SemVer 2.0 version, written exactly:
 // no "v" prefix, no surrounding space, no leading zeros in a number, each
