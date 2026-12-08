@@ -119,9 +119,18 @@ type Schema struct {
 
 	// Min and Max bound a number's value, a string's length, or the number of
 	// entries in an array or map.
-	Min     *float64 `json:"min,omitempty"`
-	Max     *float64 `json:"max,omitempty"`
-	Pattern string   `json:"pattern,omitempty"`
+	Min *float64 `json:"min,omitempty"`
+	Max *float64 `json:"max,omitempty"`
+	// ExclusiveMin and ExclusiveMax bound a number, the bound itself
+	// excluded: a value is greater than ExclusiveMin and less than
+	// ExclusiveMax.
+	ExclusiveMin *float64 `json:"exclusiveMin,omitempty"`
+	ExclusiveMax *float64 `json:"exclusiveMax,omitempty"`
+	// MultipleOf is a number a value is an exact multiple of.
+	MultipleOf *float64 `json:"multipleOf,omitempty"`
+	// Unique holds an array of scalars to distinct items.
+	Unique  bool   `json:"unique,omitempty"`
+	Pattern string `json:"pattern,omitempty"`
 	// Format is a shape a string must have: one of Formats.
 	Format string `json:"format,omitempty"`
 

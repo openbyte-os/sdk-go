@@ -345,6 +345,10 @@ func (b *builder) schema(s *Schema) object {
 	case TypeInteger, TypeNumber:
 		out["type"] = s.Type
 		bounds("minimum", "maximum")
+		b.exclusiveBounds(out, s)
+		if s.MultipleOf != nil {
+			out["multipleOf"] = *s.MultipleOf
+		}
 	case TypeBoolean:
 		out["type"] = "boolean"
 	case TypeBinary:
@@ -400,6 +404,9 @@ func (b *builder) schema(s *Schema) object {
 		out["type"] = "array"
 		out["items"] = b.items(s)
 		bounds("minItems", "maxItems")
+		if s.Unique {
+			out["uniqueItems"] = true
+		}
 	case TypeMap:
 		out["type"] = "object"
 		out["additionalProperties"] = b.items(s)
@@ -462,6 +469,25 @@ func (b *builder) schema(s *Schema) object {
 		out["nullable"] = true
 	}
 	return out
+}
+
+// exclusiveBounds writes a number's exclusive bounds: as numbers in OpenAPI
+// 3.1, and in 3.0 as the bound with exclusiveMinimum or exclusiveMaximum
+// true. Validation keeps an exclusive bound from sharing a side with an
+// inclusive one.
+func (b *builder) exclusiveBounds(out object, s *Schema) {
+	for _, bound := range []struct {
+		value      *float64
+		key, plain string
+	}{{s.ExclusiveMin, "exclusiveMinimum", "minimum"}, {s.ExclusiveMax, "exclusiveMaximum", "maximum"}} {
+		switch {
+		case bound.value == nil:
+		case b.typeArrays:
+			out[bound.key] = *bound.value
+		default:
+			out[bound.plain], out[bound.key] = *bound.value, true
+		}
+	}
 }
 
 func (b *builder) items(s *Schema) object {

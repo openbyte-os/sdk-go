@@ -478,6 +478,9 @@ func (c *Contract) checkSchema(names naming, path string, s *Schema, fail func(s
 		fail("%s: unknown type %q", path, s.Type)
 		return
 	}
+	for _, problem := range c.keywordProblems(s) {
+		fail("%s: %s", path, problem)
+	}
 	if s.Format != "" && (Formats[s.Format] == "" || s.Type != TypeString) {
 		fail("%s: format %q is not one of the formats of a string", path, s.Format)
 	}

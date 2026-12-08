@@ -189,6 +189,10 @@ func (c *comparer) since(path, a, b string) {
 // schema compares one value. request says which direction it travels: a new
 // field is additive in a response, and in a request only when optional.
 func (c *comparer) schema(path string, a, b *Schema, request bool) {
+	if (a.Type == TypeRef || b.Type == TypeRef) && (a.Type != b.Type || a.Ref != b.Ref) {
+		c.refactored(path, a, b, request)
+		return
+	}
 	if a.Description != b.Description || !sameJSON(a.Example, b.Example) {
 		c.add(Docs, path, "description or example changed")
 	}
@@ -200,6 +204,7 @@ func (c *comparer) schema(path string, a, b *Schema, request bool) {
 	if a.Nullable != b.Nullable || !sameJSON(a.Default, b.Default) || !sameNumber(a.Min, b.Min) || !sameNumber(a.Max, b.Max) || a.Pattern != b.Pattern {
 		c.add(Breaking, path, "constraints or default changed")
 	}
+	c.keywords(path, a, b, request)
 
 	switch a.Type {
 	case TypeRef:
@@ -302,6 +307,45 @@ func (c *comparer) schema(path string, a, b *Schema, request bool) {
 			}
 		}
 	}
+}
+
+// refactored compares a value that moved into, out of or between models by
+// the shape each side describes, since the wire carries no model names.
+func (c *comparer) refactored(path string, a, b *Schema, request bool) {
+	pair := fmt.Sprint(request, " ", a.Ref, ">", b.Ref)
+	if c.seen[pair] {
+		return
+	}
+	shapeA, shapeB := inlined(a, c.a.Models), inlined(b, c.b.Models)
+	if shapeA == nil || shapeB == nil {
+		c.add(Breaking, path, "refers to an unknown model")
+		return
+	}
+	c.add(Docs, path, "model %q became %q", a.Ref, b.Ref)
+	c.seen[pair] = true
+	c.schema(path, shapeA, shapeB, request)
+	delete(c.seen, pair)
+}
+
+// inlined is s with the model it refers to in its place, keeping what s
+// says of itself: nullable, a description or a deprecation.
+func inlined(s *Schema, models map[string]*Schema) *Schema {
+	if s.Type != TypeRef {
+		return s
+	}
+	model := resolve(s, models)
+	if model == nil {
+		return nil
+	}
+	out := *model
+	out.Nullable = out.Nullable || s.Nullable
+	if s.Description != "" {
+		out.Description = s.Description
+	}
+	if s.Deprecated != nil {
+		out.Deprecated = s.Deprecated
+	}
+	return &out
 }
 
 // keys returns the sorted union of both maps' keys.

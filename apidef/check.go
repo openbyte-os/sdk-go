@@ -131,7 +131,9 @@ func (k *checker) value(path string, s *Schema, v any) any {
 		if text, ok := str("a string"); ok {
 			length(utf8.RuneCountInString(text), "characters")
 			if s.Pattern != "" {
-				if pattern, err := regexp.Compile(s.Pattern); err == nil && !pattern.MatchString(text) {
+				// Validation refuses a pattern that does not compile, so one here
+				// fails closed.
+				if pattern, err := regexp.Compile(s.Pattern); err != nil || !pattern.MatchString(text) {
 					k.fail(path, "does not match the expected format")
 				}
 			}
@@ -159,6 +161,15 @@ func (k *checker) value(path string, s *Schema, v any) any {
 		}
 		if s.Max != nil && f > *s.Max {
 			k.fail(path, "must be at most %v", *s.Max)
+		}
+		if s.ExclusiveMin != nil && f <= *s.ExclusiveMin {
+			k.fail(path, "must be greater than %v", *s.ExclusiveMin)
+		}
+		if s.ExclusiveMax != nil && f >= *s.ExclusiveMax {
+			k.fail(path, "must be less than %v", *s.ExclusiveMax)
+		}
+		if s.MultipleOf != nil && !multipleOf(number, *s.MultipleOf) {
+			k.fail(path, "must be a multiple of %v", *s.MultipleOf)
 		}
 	case TypeBoolean:
 		if _, ok := v.(bool); !ok {
@@ -219,8 +230,17 @@ func (k *checker) value(path string, s *Schema, v any) any {
 		}
 		length(len(list), "items")
 		out := make([]any, len(list))
+		seen := map[string]bool{}
 		for i, item := range list {
-			out[i] = k.value(path+"["+strconv.Itoa(i)+"]", s.Items, item)
+			at := path + "[" + strconv.Itoa(i) + "]"
+			out[i] = k.value(at, s.Items, item)
+			if s.Unique {
+				if key := itemKey(out[i]); seen[key] {
+					k.fail(at, "repeats an earlier item; the items are unique")
+				} else {
+					seen[key] = true
+				}
+			}
 		}
 		return out
 	case TypeMetadata:
