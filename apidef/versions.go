@@ -66,8 +66,8 @@ func FieldVersions(stored, served *Document, version string) []string {
 // maxProblems is how many problems FieldVersions lists.
 const maxProblems = 10
 
-// shownSince is a since as a message quotes it: no longer than a semver
-// version can be.
+// shownSince is a since as a message quotes it: at most as many characters
+// as a semver version can have.
 func shownSince(since string) string {
 	if runes := []rune(since); len(runes) > semver.MaxLength {
 		return string(runes[:semver.MaxLength]) + "…"

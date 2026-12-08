@@ -373,8 +373,12 @@ func TestARefusalQuotesALongSinceCut(t *testing.T) {
 	dated := served.Operations["getOffer"].Latest()
 	undated := dated.Clone()
 	undated.Models["Offer"].Fields[1].Since = ""
-	if diff := Compare(&undated.Contract, &dated.Contract); len(diff.Changes) != 1 || strings.Contains(diff.Changes[0].Detail, long) {
-		t.Errorf("compare: %+v", diff.Changes)
+	moved := dated.Clone()
+	moved.Models["Offer"].Fields[1].Since = "1.0.0"
+	for _, from := range []*Revision{undated, moved} {
+		if diff := Compare(&from.Contract, &dated.Contract); len(diff.Changes) != 1 || strings.Contains(diff.Changes[0].Detail, long) {
+			t.Errorf("compare: %+v", diff.Changes)
+		}
 	}
 	if limit := strings.Repeat("x", semver.MaxLength); shownSince(limit) != limit {
 		t.Error("a since as long as a version can be was cut")
