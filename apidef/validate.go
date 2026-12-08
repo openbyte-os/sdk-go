@@ -73,7 +73,7 @@ func (d *Document) validate(latest bool) error {
 			fail("app %s: %s", name, problem)
 		}
 	}
-	routes := map[string]string{}
+	routes, reported := map[string]string{}, map[string]bool{}
 	for _, id := range d.OperationIDs() {
 		if !camelCase.MatchString(id) {
 			fail("%s: operation IDs are camelCase", id)
@@ -129,6 +129,14 @@ func (d *Document) validate(latest bool) error {
 				fail("%s: %s", at, problem)
 			}
 			for _, problem := range d.sinceProblems(id, rev, latest) {
+				// Every operation carries the models it uses, so a model's
+				// problem is listed once.
+				if strings.HasPrefix(problem, "model ") {
+					if reported[problem] {
+						continue
+					}
+					reported[problem] = true
+				}
 				fail("%s: %s", at, problem)
 			}
 			if convert := rev.Mapping; convert != nil && convert.ConvertTo != "" {
@@ -163,11 +171,14 @@ func (d *Document) appVersionProblem(latest bool) string {
 }
 
 // sinceProblems lists each since of rev that is not a semver version, and in
-// the latest form each that is later than the document's app version.
+// the latest form each that is later than the document's app version. The
+// latest form of an app's own API names a since on every field and param.
 func (d *Document) sinceProblems(id string, rev *Revision, latest bool) []string {
 	var out []string
 	rev.eachSince(id, func(key string, since *string) {
 		switch {
+		case *since == "" && latest && d.Format == FormatAPI:
+			out = append(out, fmt.Sprintf("%s: needs since, the app version that introduced it", key))
 		case *since == "":
 		case !semver.Valid(*since):
 			out = append(out, fmt.Sprintf("%s: since %q is not a semver version: %s", key, shownSince(*since), semver.Rule))

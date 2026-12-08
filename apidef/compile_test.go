@@ -15,8 +15,8 @@ const compiledAPI = `{
       "method": "GET", "path": "/v1/offers", "resource": "offers", "paginated": true,
       "permissions": ["api.offers.read"],
       "params": [
-        {"name": "limit", "in": "query", "type": "integer"},
-        {"name": "cursor", "in": "query", "type": "string"}
+        {"since": "1.0.0", "name": "limit", "in": "query", "type": "integer"},
+        {"since": "1.0.0", "name": "cursor", "in": "query", "type": "string"}
       ],
       "responses": {"200": {"schema": {"type": "array", "items": {"type": "ref", "ref": "OfferRecord"}}}},
       "errors": [{"status": 400, "code": "invalid_cursor"}]
@@ -30,7 +30,7 @@ const compiledAPI = `{
     },
     "deleteOffer": {
       "method": "DELETE", "path": "/v1/offers/{id}", "resource": "offers",
-      "params": [{"name": "id", "in": "path", "required": true, "type": "id"}],
+      "params": [{"since": "1.0.0", "name": "id", "in": "path", "required": true, "type": "id"}],
       "responses": {"204": {}}
     },
     "searchOffers": {
@@ -44,11 +44,11 @@ const compiledAPI = `{
   },
   "models": {
     "OfferRecord": {"type": "object", "fields": [
-      {"name": "id", "type": "id", "required": true},
-      {"name": "display_name", "type": "string", "nullable": true},
-      {"name": "parent", "type": "ref", "ref": "OfferRecord", "nullable": true}
+      {"since": "1.0.0", "name": "id", "type": "id", "required": true},
+      {"since": "1.0.0", "name": "display_name", "type": "string", "nullable": true},
+      {"since": "1.0.0", "name": "parent", "type": "ref", "ref": "OfferRecord", "nullable": true}
     ]},
-    "Meta": {"type": "object", "fields": [{"name": "total", "type": "integer", "required": true}]}
+    "Meta": {"type": "object", "fields": [{"since": "1.0.0", "name": "total", "type": "integer", "required": true}]}
   }
 }`
 
@@ -115,10 +115,10 @@ func TestCompileIsOpenAPI31ForTheApp(t *testing.T) {
 func TestCompileWritesNullableAsATypeArray(t *testing.T) {
 	doc, raw := compile(t)
 	record := doc.Comps.Schemas["OfferRecord"]
-	if got := at(t, record, "properties", "display_name"); got != `{"type":["string","null"]}` {
+	if got := at(t, record, "properties", "display_name", "type"); got != `["string","null"]` {
 		t.Errorf("nullable string: %s", got)
 	}
-	if got := at(t, record, "properties", "parent"); got != `{"anyOf":[{"$ref":"#/components/schemas/OfferRecord"},{"type":"null"}]}` {
+	if got := at(t, record, "properties", "parent", "anyOf"); got != `[{"$ref":"#/components/schemas/OfferRecord"},{"type":"null"}]` {
 		t.Errorf("nullable ref: %s", got)
 	}
 	if strings.Contains(raw, `"nullable"`) {

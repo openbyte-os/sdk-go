@@ -16,9 +16,9 @@ const offersAPI = `{
       "method": "GET", "path": "/v1/offers", "resource": "offers", "paginated": true,
       "permissions": ["api.offers.read"], "rateLimit": {"requests": 10, "per": "second"},
       "params": [
-        {"name": "limit", "in": "query", "type": "integer"},
-        {"name": "cursor", "in": "query", "type": "string"},
-        {"name": "status", "in": "query", "type": "string"}
+        {"since": "1.0.0", "name": "limit", "in": "query", "type": "integer"},
+        {"since": "1.0.0", "name": "cursor", "in": "query", "type": "string"},
+        {"since": "1.0.0", "name": "status", "in": "query", "type": "string"}
       ],
       "responses": {"200": {"schema": {"type": "array", "items": {"type": "ref", "ref": "OfferRecord"}}}},
       "errors": [{"status": 400, "code": "invalid_cursor"}],
@@ -26,8 +26,8 @@ const offersAPI = `{
     }
   },
   "models": {"OfferRecord": {"type": "object", "fields": [
-    {"name": "id", "type": "id", "required": true},
-    {"name": "display_name", "type": "string"}
+    {"since": "1.0.0", "name": "id", "type": "id", "required": true},
+    {"since": "1.0.0", "name": "display_name", "type": "string"}
   ]}}
 }`
 
@@ -64,12 +64,12 @@ func TestAnAPIIsSnakeCaseAndForwardedAsDeclared(t *testing.T) {
 		raw  []byte
 		want string
 	}{
-		"camelCase field":     {apiWith(t, `{"name": "display_name"`, `{"name": "displayName"`), "names are snake_case"},
+		"camelCase field":     {apiWith(t, `{"since": "1.0.0", "name": "display_name"`, `{"since": "1.0.0", "name": "displayName"`), "names are snake_case"},
 		"camelCase param":     {apiWith(t, `"name": "status"`, `"name": "offerStatus"`), "names are snake_case"},
 		"doubled underscore":  {apiWith(t, `"invalid_cursor"`, `"invalid__cursor"`), "codes are unique snake_case words"},
 		"trailing underscore": {apiWith(t, `"invalid_cursor"`, `"invalid_cursor_"`), "codes are unique snake_case words"},
-		"no cursor":           {apiWith(t, `{"name": "cursor", "in": "query", "type": "string"},`, ``), "declares the query parameter cursor"},
-		"a mapping":           {apiWith(t, `"resource": "offers",`, `"resource": "offers", "mapping": {"calls": [{"name": "list", "method": "GET", "path": "/x"}]},`), "calls nothing"},
+		"no cursor":           {apiWith(t, `{"since": "1.0.0", "name": "cursor", "in": "query", "type": "string"},`, ``), "declares the query parameter cursor"},
+		"a mapping":           {apiWith(t, `"resource": "offers",`, `"resource": "offers", "mapping": {"calls": [{"since": "1.0.0", "name": "list", "method": "GET", "path": "/x"}]},`), "calls nothing"},
 	} {
 		if name == "a mapping" {
 			// Endpoint has no mapping field: the platform can never be handed one.
@@ -104,7 +104,7 @@ func TestHandlerServesAnAPIAsDeclared(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), served); err != nil || served.Format != FormatAPI || served.Built != "2026-12-08" || served.Operations["listOffers"].Resource != "offers" {
 		t.Fatalf("served %s: %v", w.Body, err)
 	}
-	if _, err := Handler(apiWith(t, `{"name": "display_name"`, `{"name": "displayName"`), day("2026-12-08")); err == nil {
+	if _, err := Handler(apiWith(t, `{"since": "1.0.0", "name": "display_name"`, `{"since": "1.0.0", "name": "displayName"`), day("2026-12-08")); err == nil {
 		t.Fatal("served an API with a camelCase field")
 	}
 }

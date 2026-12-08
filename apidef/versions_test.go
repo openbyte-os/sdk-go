@@ -12,10 +12,12 @@ import (
 )
 
 // versionedAPI is an API of appVersion whose getOffer takes the id param
-// declared by idParam and answers an Offer of the given fields.
+// declared by idParam and answers an Offer of the given fields. It is left
+// unvalidated, so a field may leave since out, as a /1 document's may.
 func versionedAPI(t *testing.T, appVersion, idParam, fields string) *Document {
 	t.Helper()
-	served, err := ParseServed(fmt.Appendf(nil, `{
+	api := &API{}
+	if err := json.Unmarshal(fmt.Appendf(nil, `{
   "format": "openbyte.api/2", "appVersion": %q,
   "operations": {"getOffer": {
     "method": "GET", "path": "/v1/offers/{id}",
@@ -23,11 +25,19 @@ func versionedAPI(t *testing.T, appVersion, idParam, fields string) *Document {
     "responses": {"200": {"schema": {"type": "ref", "ref": "Offer"}}}
   }},
   "models": {"Offer": {"type": "object", "fields": [%s]}}
-}`, appVersion, idParam, fields))
-	if err != nil {
+}`, appVersion, idParam, fields), api); err != nil {
 		t.Fatal(err)
 	}
-	return served.Document
+	src := api.Source()
+	doc := &Document{Format: src.Format, AppVersion: src.AppVersion, Operations: map[string]*Operation{}}
+	for id := range src.Operations {
+		rev, err := src.revision(id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		doc.Operations[id] = &Operation{Revisions: []*Revision{rev}}
+	}
+	return doc
 }
 
 // sinces lists each since of the document's latest revisions by key.
@@ -188,6 +198,9 @@ func TestAFieldVersionDocumentsWithoutANewRevision(t *testing.T) {
 	if _, err := doc.Apply("getOffer", first, "2026-01-05"); err != nil {
 		t.Fatal(err)
 	}
+	if err := doc.Validate(); err != nil {
+		t.Errorf("a stored revision from before since was required: %v", err)
+	}
 	dated := first.Clone()
 	dated.Params[0].Since, dated.Models["Offer"].Fields[0].Since = "2.0.0", "2.0.0"
 	diff, err := doc.Apply("getOffer", dated, "2026-06-01")
@@ -227,7 +240,7 @@ func TestARequestBodyFieldIsVersioned(t *testing.T) {
 		}
 		return served.Document
 	}
-	stored := create("2.0.0", "")
+	stored := create("2.0.0", `, "since": "2.0.0"`)
 	if problems := FieldVersions(nil, stored, "2.0.0"); problems != nil {
 		t.Fatal(problems)
 	}
@@ -382,5 +395,26 @@ func TestARefusalQuotesALongSinceCut(t *testing.T) {
 	}
 	if limit := strings.Repeat("x", semver.MaxLength); shownSince(limit) != limit {
 		t.Error("a since as long as a version can be was cut")
+	}
+}
+
+func TestAnAppsOwnAPINamesASinceOnEveryFieldAndParam(t *testing.T) {
+	doc := versionedAPI(t, "2.0.0", "", `{"name": "id", "type": "id", "since": "1.0.0"}, {"name": "name", "type": "string"}`)
+	// A second operation carries the same model.
+	other := doc.Operations["getOffer"].Latest().Clone()
+	other.Path, other.Params[0].Since = "/v1/offers/{id}/copy", "1.0.0"
+	doc.Operations["copyOffer"] = &Operation{Revisions: []*Revision{other}}
+	err := doc.ValidateLatest()
+	for _, want := range []string{"getOffer path.id: needs since", "model Offer.name: needs since"} {
+		if err == nil || strings.Count(err.Error(), want) != 1 {
+			t.Errorf("%v, want %s once", err, want)
+		}
+	}
+	if err == nil || strings.Contains(err.Error(), "model Offer.id") {
+		t.Errorf("a field with a since: %v", err)
+	}
+	doc.Format = Format
+	if err := doc.ValidateLatest(); err != nil && strings.Contains(err.Error(), "needs since") {
+		t.Errorf("public operations need no since: %v", err)
 	}
 }

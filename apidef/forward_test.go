@@ -17,13 +17,13 @@ func catalogAPI(t *testing.T) *Document {
 	raw := strings.Replace(offersAPI, `"operations": {`, `"operations": {
     "getOffer": {
       "method": "GET", "path": "/v1/offers/{id}",
-      "params": [{"name": "id", "in": "path", "type": "id", "required": true}],
+      "params": [{"since": "1.0.0", "name": "id", "in": "path", "type": "id", "required": true}],
       "responses": {"200": {"schema": {"type": "ref", "ref": "OfferRecord"}}},
       "errors": [{"status": 404, "code": "offer_not_found"}, {"status": 409, "code": "offer_locked"}, {"status": 409, "code": "offer_expired"}]
     },
     "createOffer": {
       "method": "POST", "path": "/v1/offers",
-      "body": {"required": true, "type": "object", "fields": [{"name": "display_name", "type": "string", "required": true}]},
+      "body": {"required": true, "type": "object", "fields": [{"since": "1.0.0", "name": "display_name", "type": "string", "required": true}]},
       "responses": {"201": {"schema": {"type": "ref", "ref": "OfferRecord"}}, "204": {}}
     },`, 1)
 	served, err := ParseServed([]byte(raw))
@@ -149,7 +149,7 @@ func TestAForwardedBodyKeepsItsDeclaredType(t *testing.T) {
   "operations": {
     "submitForm": {"method": "POST", "path": "/v1/forms",
       "body": {"required": true, "contentType": "application/x-www-form-urlencoded", "type": "object", "fields": [
-        {"name": "name", "type": "string", "required": true}, {"name": "count", "type": "integer"}]},
+        {"since": "1.0.0", "name": "name", "type": "string", "required": true}, {"since": "1.0.0", "name": "count", "type": "integer"}]},
       "responses": {"204": {}}},
     "submitNote": {"method": "POST", "path": "/v1/notes",
       "body": {"required": true, "contentType": "text/plain", "type": "string"},
@@ -224,7 +224,7 @@ func TestAForwardedFormKeepsEveryValueOfAField(t *testing.T) {
   "format": "openbyte.api/2", "appVersion": "2.0.0", "basePath": "/api",
   "operations": {"tagOffer": {"method": "POST", "path": "/v1/tags",
     "body": {"required": true, "contentType": "application/x-www-form-urlencoded", "type": "object", "fields": [
-      {"name": "tags", "type": "array", "items": {"type": "string"}, "required": true}]},
+      {"since": "1.0.0", "name": "tags", "type": "array", "items": {"type": "string"}, "required": true}]},
     "responses": {"204": {}}}}
 }`))
 	if err != nil {
