@@ -58,6 +58,9 @@ var errorTypes = map[string]string{
 const (
 	HeaderVersion        = "ob-api-version"
 	HeaderIdempotencyKey = "Idempotency-Key"
+	// HeaderAppVersion tells an app which of its versions a gateway call was
+	// made for: BackendCall.AppVersion.
+	HeaderAppVersion = "ob-app-version"
 )
 
 // OpenAPI renders a set of revisions, one per operation ID, as an OpenAPI
