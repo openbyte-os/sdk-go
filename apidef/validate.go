@@ -349,8 +349,8 @@ func (r *Revision) problemsIn(format string) []string {
 		}
 	}
 
-	if m := r.Mapping; m != nil && format == FormatAPI && (m.Calls != nil || m.Request != nil || m.Response != nil || m.Errors != nil || m.Wasm != "" || m.Hooks != "") {
-		fail("mapping: an %s operation is the app's own endpoint, so it maps nothing; only migrations serve its older revisions", FormatAPI)
+	if m := r.Mapping; m != nil && format == FormatAPI && (m.Calls != nil || m.Errors != nil || m.Wasm != "" || m.Hooks != "" || m.ConvertTo == "" && (m.Request != nil || m.Response != nil)) {
+		fail("mapping: an %s operation is the app's own endpoint, so it calls nothing; only conversions to a later revision serve its older ones", FormatAPI)
 	}
 	if m := r.Mapping; m != nil {
 		calls := map[string]bool{}

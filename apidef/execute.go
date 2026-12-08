@@ -139,7 +139,7 @@ func PublicError(err error) *Error {
 
 // ErrorResult renders err in the platform's error envelope. An error that is
 // not an *Error becomes the platform's upstream error.
-func ErrorResult(err error, traceID string) *Result {
+func ErrorResult(err error, traceID string, opts ...Option) *Result {
 	public := PublicError(err)
 	envelope := object{"type": public.Type(), "code": public.Code, "message": public.Message, "traceId": traceID}
 	if len(public.Fields) > 0 {
@@ -148,7 +148,11 @@ func ErrorResult(err error, traceID string) *Result {
 	if public.DocURL != "" {
 		envelope["docUrl"] = public.DocURL
 	}
-	body, _ := json.Marshal(object{"error": envelope})
+	wrapped := object{"error": envelope}
+	if optionsOf(opts).forward != nil {
+		wrapped = errorEnvelope(public, traceID)
+	}
+	body, _ := json.Marshal(wrapped)
 	headers := http.Header{"Content-Type": {"application/json"}}
 	if retry, known := public.Retry(); known {
 		headers.Set(HeaderShouldRetry, strconv.FormatBool(retry))
@@ -221,7 +225,7 @@ type Runner interface {
 // against backend and returns the public response. op supplies the later
 // revisions a converting mapping refers to, and runner runs a WASM
 // transformer. A failure the caller should see is returned as an *Error.
-func Execute(ctx context.Context, op *Operation, rev *Revision, in *Request, backend Backend, runner Runner) (*Result, error) {
+func Execute(ctx context.Context, op *Operation, rev *Revision, in *Request, backend Backend, runner Runner, opts ...Option) (*Result, error) {
 	if rev == nil || rev.Removed {
 		return nil, &Error{Status: http.StatusNotFound, Code: CodeNotFound, Message: "This operation is not part of the API."}
 	}
@@ -236,12 +240,12 @@ func Execute(ctx context.Context, op *Operation, rev *Revision, in *Request, bac
 		}
 	}
 	roots["context"] = facts
-	x := &execution{ctx: ctx, op: op, key: in.Context.IdempotencyKey, backend: backend, runner: runner}
+	x := &execution{ctx: ctx, op: op, key: in.Context.IdempotencyKey, backend: backend, runner: runner, options: optionsOf(opts), traceID: in.Context.TraceID}
 	out, err := x.serve(rev, roots, 0)
 	if err != nil {
 		return nil, err
 	}
-	return out.response(rev)
+	return x.respond(out, rev)
 }
 
 type execution struct {
@@ -252,6 +256,8 @@ type execution struct {
 	runner  Runner
 	// steps budgets the migration steps the request runs through.
 	steps opRun
+	options
+	traceID string
 }
 
 // outcome is a public response before it is encoded.
@@ -264,6 +270,9 @@ type outcome struct {
 
 func (x *execution) serve(rev *Revision, roots map[string]any, depth int) (*outcome, error) {
 	m := rev.Mapping
+	if m == nil && x.forward != nil {
+		return x.forwardCall(rev, roots)
+	}
 	if m == nil {
 		return nil, upstream("%s %s has no mapping", rev.Method, rev.Path)
 	}
@@ -769,8 +778,8 @@ func (x *execution) send(call *BackendCall) (*BackendReply, error) {
 	return reply, nil
 }
 
-// response encodes the outcome for the caller.
-func (out *outcome) response(rev *Revision) (*Result, error) {
+// respond encodes the outcome for the caller.
+func (x *execution) respond(out *outcome, rev *Revision) (*Result, error) {
 	res := &Result{Status: out.status, Headers: http.Header{}}
 	for name, value := range out.header {
 		if s, ok := text(value); ok && !reservedHeader(name) {
@@ -791,7 +800,15 @@ func (out *outcome) response(rev *Revision) (*Result, error) {
 		res.Body = []byte(s)
 		return res, nil
 	}
-	if rev.Paginated && out.status == http.StatusOK {
+	switch {
+	case x.forward != nil:
+		var page *string
+		if rev.Paginated && out.status == http.StatusOK {
+			cursor, _ := out.next.(string)
+			page = &cursor
+		}
+		body = envelope(body, x.traceID, page)
+	case rev.Paginated && out.status == http.StatusOK:
 		cursor, _ := out.next.(string)
 		body = object{"items": body, "hasMore": cursor != "", "nextCursor": out.next}
 	}
