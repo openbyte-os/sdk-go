@@ -28,7 +28,7 @@ func TestAKeywordNoValueCanMeetIsRefused(t *testing.T) {
 		`"type": "number", "multipleOf": 0`:                            "multipleOf must be greater than 0",
 		`"type": "string", "unique": true`:                             "unique holds an array of scalars",
 		`"type": "array", "unique": true, "items": {"type": "object"}`: "unique holds an array of scalars",
-		`"type": "array", "unique": true, "items": {"type": "oneOf", "discriminator": "kind", "variants": {"a": {"type": "object", "fields": [{"name": "kind", "type": "string"}]}}}`: "unique holds an array of scalars",
+		`"type": "array", "unique": true, "items": {"type": "oneOf", "discriminator": "kind", "variants": {"a": {"type": "object", "fields": [{"name": "kind", "since": "1.0.0", "type": "string"}]}}}`: "unique holds an array of scalars",
 		`"type": "integer", "min": 1, "default": 0`:                                         "default 0 does not meet its own schema",
 		`"type": "string", "default": 5`:                                                    "default 5 does not meet its own schema",
 		`"type": "integer", "exclusiveMin": 1, "default": 1`:                                "default 1 is not greater than 1",
