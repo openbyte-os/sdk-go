@@ -112,6 +112,9 @@ func (d *Document) validate(latest bool) error {
 				}
 			}
 			previous = rev.Since
+			if rev.AppVersion != "" && !semver.Valid(rev.AppVersion) {
+				fail("%s: appVersion %q is not a semver version", at, rev.AppVersion)
+			}
 			if rev.Removed {
 				continue
 			}

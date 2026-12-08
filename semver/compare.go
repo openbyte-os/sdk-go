@@ -6,10 +6,16 @@ import (
 	"strings"
 )
 
+// MaxLength bounds a version, which travels in a header on every call.
+const MaxLength = 128
+
 // Valid reports whether input is a SemVer 2.0 version, written exactly:
-// no "v" prefix, no surrounding space, no leading zeros in a number, and
-// each core number within Version's range.
+// no "v" prefix, no surrounding space, no leading zeros in a number, each
+// core number within Version's range, and at most MaxLength characters.
 func Valid(input string) bool {
+	if len(input) > MaxLength {
+		return false
+	}
 	coreAndPreRelease, build, hasBuild := strings.Cut(input, "+")
 	core, preRelease, hasPreRelease := strings.Cut(coreAndPreRelease, "-")
 	parts := strings.Split(core, ".")
@@ -71,17 +77,19 @@ func (v Version) Compare(o Version) int {
 }
 
 // compareIdentifier orders pre-release identifiers: numbers numerically and
-// below text, text in ASCII order.
+// below text, text in ASCII order. A number of any length compares by its
+// digits, since it has no leading zeros.
 func compareIdentifier(a, b string) int {
-	an, aErr := strconv.ParseUint(a, 10, 64)
-	bn, bErr := strconv.ParseUint(b, 10, 64)
+	aNumber, bNumber := digits(a), digits(b)
 	switch {
-	case aErr == nil && bErr == nil:
-		return cmp.Compare(an, bn)
-	case aErr == nil:
+	case aNumber && bNumber:
+		return cmp.Or(cmp.Compare(len(a), len(b)), strings.Compare(a, b))
+	case aNumber:
 		return -1
-	case bErr == nil:
+	case bNumber:
 		return 1
 	}
 	return strings.Compare(a, b)
 }
+
+func digits(s string) bool { return s != "" && strings.Trim(s, "0123456789") == "" }

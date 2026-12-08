@@ -189,6 +189,13 @@ func TestTheLatestFormNamesTheAppVersion(t *testing.T) {
 	if err := tagged.ValidateLatest(); err == nil || !strings.Contains(err.Error(), "the platform sets each revision's") {
 		t.Errorf("a revision's app version in the latest form: %v", err)
 	}
+	for _, version := range []string{"9.9.9\r\nX: y", "v1"} {
+		stored := documentOf(pingRevision("2026-11-02"))
+		stored.Operations["ping"].Revisions[0].AppVersion = version
+		if err := stored.Validate(); err == nil || !strings.Contains(err.Error(), "is not a semver version") {
+			t.Errorf("a stored revision's app version %q: %v", version, err)
+		}
+	}
 	served, err := LatestOf(&Source{AppVersion: "1.4.0", Operations: map[string]*Revision{"ping": pingRevision("")}})
 	if err != nil || served.AppVersion != "1.4.0" {
 		t.Errorf("LatestOf: %v %v", served, err)
