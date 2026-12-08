@@ -3,6 +3,7 @@ package apidef
 import (
 	"context"
 	"encoding/json"
+	"net/http"
 	"net/url"
 	"strings"
 	"testing"
@@ -179,5 +180,40 @@ func TestAPathValueThatCannotBePlacedIsRefused(t *testing.T) {
 		if public := PublicError(err); public.Status != 400 || public.Code != CodeValidationFailed || len(calls) != 0 {
 			t.Errorf("id %q: %d %s, %d calls", id, public.Status, public.Code, len(calls))
 		}
+	}
+}
+
+func TestAForwardedValidationErrorNamesTheField(t *testing.T) {
+	doc := catalogAPI(t)
+	_, _, err := forward(t, doc, "createOffer", &Request{Body: []byte(`{}`)}, func(*BackendCall) *BackendReply { return &BackendReply{Status: 204} })
+	var body struct {
+		Error struct {
+			Param  string
+			Errors []FieldError
+		}
+		Meta map[string]any
+	}
+	if err := json.Unmarshal(ErrorResult(err, "tr_1", Forward("/api")).Body, &body); err != nil {
+		t.Fatal(err)
+	}
+	if body.Error.Param != "body.display_name" || len(body.Error.Errors) != 1 || body.Meta["trace_id"] != "tr_1" {
+		t.Fatalf("the envelope: %+v", body)
+	}
+}
+
+func TestANonJSONAnswerIsPassedOnAsWritten(t *testing.T) {
+	served, err := ParseServed([]byte(`{
+  "format": "openbyte.api/2", "appVersion": "2.0.0", "basePath": "/api",
+  "operations": {"getReceipt": {"method": "GET", "path": "/v1/receipt",
+    "responses": {"200": {"contentType": "text/plain", "schema": {"type": "string"}}}}}
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, _, err := forward(t, served.Document, "getReceipt", &Request{}, func(*BackendCall) *BackendReply {
+		return &BackendReply{Status: 200, Headers: http.Header{"Content-Type": {"text/plain"}}, Body: []byte("paid in full\n")}
+	})
+	if err != nil || string(res.Body) != "paid in full\n" || res.Headers.Get("Content-Type") != "text/plain" || res.Headers.Get("X-Content-Type-Options") != "nosniff" {
+		t.Fatalf("%v: %q %v", err, res.Body, res.Headers)
 	}
 }
