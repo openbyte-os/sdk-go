@@ -333,6 +333,7 @@ func TestExecuteConvertsAnOlderShapeToALaterOne(t *testing.T) {
 	    ]}
 	  }
 	}`)
+	older.AppVersion, later.AppVersion = "1.0.0", "1.4.0"
 	op := &Operation{Revisions: []*Revision{older, later}}
 	doc := &Document{Format: Format, Operations: map[string]*Operation{"createProduct": op}}
 	if err := doc.Validate(); err != nil {
@@ -347,6 +348,9 @@ func TestExecuteConvertsAnOlderShapeToALaterOne(t *testing.T) {
 	}
 	if string(backend.calls[0].Body) != `{"private":"1","title":"Starter"}` {
 		t.Fatalf("the app received %s", backend.calls[0].Body)
+	}
+	if backend.calls[0].AppVersion != "1.4.0" {
+		t.Fatalf("the call came from the later revision's mapping, marked under 1.4.0, but carries %q", backend.calls[0].AppVersion)
 	}
 	if res.Status != 201 || string(res.Body) != `{"hidden":true,"id":"p_1"}` {
 		t.Fatalf("response was %d %s", res.Status, res.Body)

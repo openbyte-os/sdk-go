@@ -383,14 +383,14 @@ func TestValidateRefusesAMigrateBesideRules(t *testing.T) {
 func TestLatestOfCarriesMigrations(t *testing.T) {
 	ping := pingRevision("")
 	step := parseStep(t, `{"downgradeResponse": [{"remove": "a"}]}`)
-	doc, err := LatestOf(&Source{Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"ping": {"2026-11": step}}})
+	doc, err := LatestOf(&Source{AppVersion: "1.0.0", Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"ping": {"2026-11": step}}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if doc.Operations["ping"].Migrations["2026-11"] == nil {
 		t.Fatal("the migration is not served")
 	}
-	_, err = LatestOf(&Source{Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"pong": {"2026-11": step}}})
+	_, err = LatestOf(&Source{AppVersion: "1.0.0", Operations: map[string]*Revision{"ping": ping}, Migrations: map[string]map[string]*Migration{"pong": {"2026-11": step}}})
 	if err == nil || !strings.Contains(err.Error(), "pong, which is not a live operation") {
 		t.Fatalf("got %v", err)
 	}

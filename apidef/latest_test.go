@@ -14,7 +14,7 @@ func pingRevision(since Date) *Revision {
 }
 
 func documentOf(revisions ...*Revision) *Document {
-	return &Document{Format: Format, Operations: map[string]*Operation{"ping": {Revisions: revisions}}}
+	return &Document{Format: Format, AppVersion: "1.0.0", Operations: map[string]*Operation{"ping": {Revisions: revisions}}}
 }
 
 func marshal(t *testing.T, doc *Document) []byte {
@@ -144,7 +144,8 @@ func TestLatestOfIsUndated(t *testing.T) {
 	ping := pingRevision("")
 	ping.Deprecated = &Deprecation{Note: "use pong"}
 	src := &Source{
-		Models: map[string]*Schema{"Pong": {Type: TypeObject, Fields: []*Field{field("id", TypeID, true)}}},
+		AppVersion: "1.4.0",
+		Models:     map[string]*Schema{"Pong": {Type: TypeObject, Fields: []*Field{field("id", TypeID, true)}}},
 		Operations: map[string]*Revision{
 			"ping": ping,
 			"pong": {Contract: Contract{Method: "GET", Path: "/api/pong", Responses: map[string]*Response{"200": {Schema: &Schema{Type: TypeRef, Ref: "Pong"}}}}},
@@ -163,5 +164,33 @@ func TestLatestOfIsUndated(t *testing.T) {
 	}
 	if _, err := Handler(raw, time.Now()); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTheLatestFormNamesTheAppVersion(t *testing.T) {
+	for version, want := range map[string]string{"": "names the app's version", "v1.4.0": "not a semver version", "1.4": "not a semver version"} {
+		doc := documentOf(pingRevision(""))
+		doc.AppVersion = version
+		if err := doc.ValidateLatest(); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("appVersion %q: got %v, want %q", version, err, want)
+		}
+	}
+	appOnly := &Document{Format: Format, App: map[string]*Contract{"ping": {Method: "GET", Path: "/api/ping", Responses: map[string]*Response{"204": {}}}}}
+	if err := appOnly.ValidateLatest(); err != nil {
+		t.Errorf("an app serving only its own endpoints needs no version: %v", err)
+	}
+	stored := documentOf(pingRevision("2026-11-02"))
+	stored.AppVersion = ""
+	if err := stored.Validate(); err != nil {
+		t.Errorf("a stored document needs no version: %v", err)
+	}
+	tagged := documentOf(pingRevision(""))
+	tagged.Operations["ping"].Revisions[0].AppVersion = "1.0.0"
+	if err := tagged.ValidateLatest(); err == nil || !strings.Contains(err.Error(), "the platform sets each revision's") {
+		t.Errorf("a revision's app version in the latest form: %v", err)
+	}
+	served, err := LatestOf(&Source{AppVersion: "1.4.0", Operations: map[string]*Revision{"ping": pingRevision("")}})
+	if err != nil || served.AppVersion != "1.4.0" {
+		t.Errorf("LatestOf: %v %v", served, err)
 	}
 }

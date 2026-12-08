@@ -205,7 +205,7 @@ func Stamp(src *Source, doc *Document, today Date) (map[string]Diff, error) {
 // LatestOf builds the latest form of an authoring Source: each operation's
 // shape as its one undated revision, with the models it uses copied in.
 func LatestOf(src *Source) (*Document, error) {
-	doc := &Document{Format: Format, Operations: map[string]*Operation{}}
+	doc := &Document{Format: Format, AppVersion: src.AppVersion, Operations: map[string]*Operation{}}
 	if err := doc.copyApp(src); err != nil {
 		return nil, err
 	}

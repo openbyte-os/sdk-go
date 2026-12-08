@@ -3,6 +3,7 @@ package apidef
 import (
 	"errors"
 	"fmt"
+	"github.com/openbyte-os/sdk-go/semver"
 	"maps"
 	"net/http"
 	"regexp"
@@ -56,6 +57,9 @@ func (d *Document) validate(latest bool) error {
 	fail := func(format string, args ...any) { errs = append(errs, fmt.Errorf(format, args...)) }
 	if d.Format != Format {
 		fail("format must be %q", Format)
+	}
+	if problem := d.appVersionProblem(latest); problem != "" {
+		fail("%s", problem)
 	}
 	for _, name := range keys(d.App, nil) {
 		for _, problem := range d.App[name].appProblems() {
@@ -133,6 +137,18 @@ func (d *Document) validate(latest bool) error {
 	return errors.Join(errs...)
 }
 
+// appVersionProblem describes what is wrong with the document's app version.
+// The latest form of a public API needs one, so the platform can roll it out.
+func (d *Document) appVersionProblem(latest bool) string {
+	switch {
+	case d.AppVersion != "" && !semver.Valid(d.AppVersion):
+		return fmt.Sprintf("appVersion %q is not a semver version, such as 1.4.0", d.AppVersion)
+	case latest && d.AppVersion == "" && len(d.Operations) > 0:
+		return "the latest form of a public API names the app's version, appVersion, such as 1.4.0"
+	}
+	return ""
+}
+
 // latestProblems lists how an operation differs from the latest form: a single
 // live revision with no since and no deprecation dated anywhere.
 func latestProblems(op *Operation) []string {
@@ -143,6 +159,9 @@ func latestProblems(op *Operation) []string {
 	rev := op.Revisions[0]
 	if rev.Since != "" {
 		out = append(out, "the latest form has no since; the platform dates it")
+	}
+	if rev.AppVersion != "" {
+		out = append(out, "the latest form names its app version once, on the document; the platform sets each revision's")
 	}
 	for _, where := range datedDeprecations(rev) {
 		out = append(out, "the latest form has no deprecated.since ("+where+"); the platform dates it")

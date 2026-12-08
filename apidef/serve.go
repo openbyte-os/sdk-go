@@ -45,8 +45,8 @@ func (d *Document) dated() bool {
 
 // Served is what an app returns from app.PathAPI.
 type Served struct {
-	// Built is the day the app was built. The platform holds a monthly release
-	// until it sees a build made after that release's cut-off.
+	// Built is the day the app was built, shown to its owners. The app's
+	// version is the Document's AppVersion.
 	Built Date `json:"built"`
 	*Document
 }

@@ -37,6 +37,7 @@ func (f runnerFunc) Run(_ context.Context, file string, in *transformer.Input, c
 
 func TestWasmTransformerServesACheckedRequestAndItsReplyIsChecked(t *testing.T) {
 	rev := parseRevision(t, wasmProductJSON)
+	rev.AppVersion = "2.1.0"
 	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return jsonReply(200, `{"ref": "p_1"}`) }}
 	runner := runnerFunc(func(in *transformer.Input, call func(*transformer.Call) *transformer.Reply) (*transformer.Output, error) {
 		if in.Path["productId"] != "p_1" || in.Body.(map[string]any)["name"] != "Plan" || in.Context["workspace"] != "ws_1" {
@@ -60,7 +61,7 @@ func TestWasmTransformerServesACheckedRequestAndItsReplyIsChecked(t *testing.T) 
 		t.Fatalf("the undeclared field reached the caller: %s", res.Body)
 	}
 	sent := backend.calls[0]
-	if sent.Method != "PUT" || sent.Path != "/api/products/p_1" || sent.IdempotencyKey != CallKey("key-1", "rename") {
+	if sent.Method != "PUT" || sent.Path != "/api/products/p_1" || sent.IdempotencyKey != CallKey("key-1", "rename") || sent.AppVersion != "2.1.0" {
 		t.Fatalf("call: %+v", sent)
 	}
 

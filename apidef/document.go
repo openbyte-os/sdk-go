@@ -37,7 +37,11 @@ func (d Date) Valid() bool { _, err := d.Time(); return err == nil }
 
 // Document is the complete API definition of one app.
 type Document struct {
-	Format     string                `json:"format"`
+	Format string `json:"format"`
+	// AppVersion is the app's semver version of its API, which an app serves
+	// beside its latest form. Each change to the public operations, or to the
+	// app endpoints their mappings call, needs a higher one.
+	AppVersion string                `json:"appVersion,omitempty"`
 	Operations map[string]*Operation `json:"operations"`
 	// App describes the app's own API: the endpoints transformers call,
 	// keyed by name. It is the app's to change, so it has no history.
@@ -79,6 +83,10 @@ func (o *Operation) Latest() *Revision {
 type Revision struct {
 	// Since is the day this shape entered latest.
 	Since Date `json:"since,omitempty"`
+	// AppVersion is the app version marked latest while this was the latest
+	// revision: the version the app is told its mapping's calls come from.
+	// The platform sets it.
+	AppVersion string `json:"appVersion,omitempty"`
 	// Removed marks the day the operation left latest. A removed revision
 	// carries no contract.
 	Removed bool `json:"removed,omitempty"`
@@ -118,7 +126,9 @@ func (l *RateLimit) String() string { return fmt.Sprintf("%d per %s", l.Requests
 // each operation with models shared between them. Stamp folds a Source into a
 // Document, dating whatever changed.
 type Source struct {
-	Format     string               `json:"format"`
+	Format string `json:"format"`
+	// AppVersion is served as the Document's AppVersion.
+	AppVersion string               `json:"appVersion,omitempty"`
 	Models     map[string]*Schema   `json:"models,omitempty"`
 	Operations map[string]*Revision `json:"operations,omitempty"`
 	// App describes the app's own API, which a public API can be made from.

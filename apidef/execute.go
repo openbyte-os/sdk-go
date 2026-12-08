@@ -179,6 +179,9 @@ type BackendCall struct {
 	// IdempotencyKey identifies this call of this request across retries. It
 	// is empty when the caller sent no Idempotency-Key.
 	IdempotencyKey string
+	// AppVersion is the app version of the revision whose mapping makes the
+	// call, so the app can answer in that version's shape.
+	AppVersion string
 }
 
 // BackendReply is the app's answer to one call.
@@ -331,7 +334,7 @@ func (x *execution) serveRules(rev *Revision, roots map[string]any, depth int) (
 		sources["response"] = map[string]any{"status": json.Number(strconv.Itoa(out.status)), "header": out.header, "body": out.body, "nextCursor": out.next}
 	}
 	for _, call := range m.Calls {
-		reply, err := x.call(call, sources)
+		reply, err := x.call(rev, call, sources)
 		if err != nil {
 			return nil, err
 		}
@@ -544,6 +547,7 @@ func (x *execution) transform(rev *Revision, roots map[string]any) (*outcome, er
 		reply, err := x.send(&BackendCall{
 			Name: call.Name, Type: "http", Method: call.Method, Path: call.Path,
 			Query: url.Values(call.Query), Headers: http.Header(call.Headers), Body: call.Body,
+			AppVersion: rev.AppVersion,
 		})
 		if err != nil {
 			errors.As(err, &refused)
@@ -676,7 +680,7 @@ func applyRules(rules []*Rule, sources, into map[string]any, allowed []string) e
 }
 
 // call builds one request from the call's rules and sends it.
-func (x *execution) call(call *Call, sources map[string]any) (*BackendReply, error) {
+func (x *execution) call(rev *Revision, call *Call, sources map[string]any) (*BackendReply, error) {
 	if call.Type != "" && call.Type != "http" {
 		return nil, upstream("call %s: %s calls are not supported", call.Name, call.Type)
 	}
@@ -684,7 +688,7 @@ func (x *execution) call(call *Call, sources map[string]any) (*BackendReply, err
 	if err := applyRules(call.Send, sources, built, requestRoots); err != nil {
 		return nil, upstream("call %s: %v", call.Name, err)
 	}
-	out := &BackendCall{Name: call.Name, Type: "http", Method: call.Method, PathParams: map[string]string{}, Query: url.Values{}, Headers: http.Header{}}
+	out := &BackendCall{Name: call.Name, Type: "http", Method: call.Method, PathParams: map[string]string{}, Query: url.Values{}, Headers: http.Header{}, AppVersion: rev.AppVersion}
 	params, _ := built["path"].(map[string]any)
 	unfilled := ""
 	out.Path = placeholder.ReplaceAllStringFunc(call.Path, func(match string) string {
