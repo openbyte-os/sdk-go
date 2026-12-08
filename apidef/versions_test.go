@@ -7,6 +7,8 @@ import (
 	"maps"
 	"strings"
 	"testing"
+
+	"github.com/openbyte-os/sdk-go/semver"
 )
 
 // versionedAPI is an API of appVersion whose getOffer takes the id param
@@ -349,5 +351,32 @@ func TestADeepFieldIsNotVersioned(t *testing.T) {
 	raw, err := doc.Compile(CompileOptions{Title: "Catalog"})
 	if err != nil || strings.Count(string(raw), "x-ob-since") != maxSchemaDepth+2 {
 		t.Errorf("%d field versions shown: %v", strings.Count(string(raw), "x-ob-since"), err)
+	}
+}
+
+func TestARefusalQuotesALongSinceCut(t *testing.T) {
+	long := strings.Repeat("x", semver.MaxLength+50)
+	served := versionedAPI(t, "2.1.0", "", `{"name": "id", "type": "id", "required": true}, {"name": "region", "type": "string"}`)
+	served.Operations["getOffer"].Latest().Models["Offer"].Fields[1].Since = long
+	problems := FieldVersions(markedAt(t), served, "2.1.0")
+	want := `since "` + long[:semver.MaxLength] + `…" is not`
+	if len(problems) != 1 || !strings.Contains(problems[0], want) {
+		t.Errorf("%q", problems)
+	}
+	_, err := ParseServed(fmt.Appendf(nil, `{
+  "format": "openbyte.api/2", "appVersion": "2.0.0",
+  "operations": {"getOffer": {"method": "GET", "path": "/v1/offers", "responses": {"200": {"schema": {"type": "object", "fields": [{"name": "id", "type": "id", "since": %q}]}}}}}
+}`, long))
+	if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), long) {
+		t.Errorf("validation: %v", err)
+	}
+	dated := served.Operations["getOffer"].Latest()
+	undated := dated.Clone()
+	undated.Models["Offer"].Fields[1].Since = ""
+	if diff := Compare(&undated.Contract, &dated.Contract); len(diff.Changes) != 1 || strings.Contains(diff.Changes[0].Detail, long) {
+		t.Errorf("compare: %+v", diff.Changes)
+	}
+	if limit := strings.Repeat("x", semver.MaxLength); shownSince(limit) != limit {
+		t.Error("a since as long as a version can be was cut")
 	}
 }

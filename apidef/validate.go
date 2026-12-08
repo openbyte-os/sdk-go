@@ -170,7 +170,7 @@ func (d *Document) sinceProblems(id string, rev *Revision, latest bool) []string
 		switch {
 		case *since == "":
 		case !semver.Valid(*since):
-			out = append(out, fmt.Sprintf("%s: since %q is not a semver version: %s", key, *since, semver.Rule))
+			out = append(out, fmt.Sprintf("%s: since %q is not a semver version: %s", key, shownSince(*since), semver.Rule))
 		case !latest:
 		case d.AppVersion == "":
 			out = append(out, fmt.Sprintf("%s: since %s is an app version, so the document needs its appVersion to compare it with", key, *since))

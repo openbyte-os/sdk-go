@@ -47,7 +47,7 @@ func FieldVersions(stored, served *Document, version string) []string {
 			case *since == "":
 				*since = cmp.Or(was, version)
 			case !semver.Valid(*since):
-				refuse("%s: since %q is not a semver version: %s", key, *since, semver.Rule)
+				refuse("%s: since %q is not a semver version: %s", key, shownSince(*since), semver.Rule)
 			case version != "" && compareVersions(*since, version) > 0:
 				refuse("%s: since %s is later than the version pulled, %s", key, *since, version)
 			case was != "" && compareVersions(*since, was) != 0:
@@ -65,6 +65,15 @@ func FieldVersions(stored, served *Document, version string) []string {
 
 // maxProblems is how many problems FieldVersions lists.
 const maxProblems = 10
+
+// shownSince is a since as a message quotes it: no longer than a semver
+// version can be.
+func shownSince(since string) string {
+	if runes := []rune(since); len(runes) > semver.MaxLength {
+		return string(runes[:semver.MaxLength]) + "…"
+	}
+	return since
+}
 
 func withoutBuild(version string) string {
 	version, _, _ = strings.Cut(version, "+")

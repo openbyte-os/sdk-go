@@ -180,7 +180,7 @@ func (c *comparer) since(path, a, b string) {
 	switch {
 	case a == b:
 	case a == "" || b == "":
-		c.add(Docs, path, "since %q became %q", a, b)
+		c.add(Docs, path, "since %q became %q", shownSince(a), shownSince(b))
 	default:
 		c.add(Breaking, path, "since %s became %s: the version that introduced it is fixed", a, b)
 	}
