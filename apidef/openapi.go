@@ -67,38 +67,21 @@ const (
 // 3.0.3 document. version is the release name, or Latest.
 func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, error) {
 	b := &builder{schemas: object{}, owners: map[string]string{pageComponent: platformOwner, errorComponent: platformOwner}}
-	paths := object{}
-	for _, id := range slices.Sorted(maps.Keys(operations)) {
-		rev := operations[id]
-		if rev == nil || rev.Removed {
-			continue
-		}
-		item, _ := paths[rev.Path].(object)
-		if item == nil {
-			item = object{}
-			paths[rev.Path] = item
-		}
-		method := strings.ToLower(rev.Method)
-		if item[method] != nil {
-			return nil, fmt.Errorf("%s: %s %s is declared twice", id, rev.Method, rev.Path)
-		}
-		item[method] = b.operation(id, rev)
+	paths, err := b.paths(operations, b.operation)
+	if err != nil {
+		return nil, err
 	}
 	b.schemas[errorComponent] = object{
 		"type": "object", "required": []string{"error"},
 		"properties": object{"error": object{
 			"type": "object", "required": []string{"type", "code", "message", "traceId"},
 			"properties": object{
-				"type": object{"type": "string", "enum": []string{ErrorInvalidRequest, ErrorAuthentication, ErrorPermission, ErrorConflict, ErrorRateLimit, ErrorOperation, ErrorPlatform},
-					"description": "What the caller should do: correct the request, authenticate, ask for access, wait for the other request, slow down, handle the operation's refusal, or retry later."},
+				"type":    errorTypeSchema,
 				"code":    object{"type": "string"},
 				"message": object{"type": "string"},
-				"param":   object{"type": "string", "description": "The first request value at fault, such as body.email."},
-				"errors": object{"type": "array", "description": "Every request value at fault, for validation_failed.", "items": object{
-					"type": "object", "required": []string{"param", "code", "message"},
-					"properties": object{"param": object{"type": "string"}, "code": object{"type": "string", "enum": []string{FieldRequired, FieldUnknown, FieldInvalid}}, "message": object{"type": "string"}},
-				}},
-				"docUrl":  object{"type": "string", "description": "Documentation of the code."},
+				"param":   errorParamSchema,
+				"errors":  fieldErrorsSchema,
+				"docUrl":  errorDocSchema,
 				"traceId": object{"type": "string", "description": "Quote it when asking the API's owner about this call."},
 			},
 		}},
@@ -107,15 +90,10 @@ func OpenAPI(title, version string, operations map[string]*Revision) ([]byte, er
 		b.schemas[pageComponent] = pageSchema
 	}
 	return json.Marshal(object{
-		"openapi": "3.0.3",
-		"info":    object{"title": title, "version": version},
-		"paths":   paths,
-		"components": object{"schemas": b.schemas, "parameters": object{
-			"ApiVersion": object{"name": HeaderVersion, "in": "header", "schema": object{"type": "string"},
-				"description": "A release such as 2026-12. Defaults to the version the service account is pinned to."},
-			"IdempotencyKey": object{"name": HeaderIdempotencyKey, "in": "header", "schema": object{"type": "string", "maxLength": 255},
-				"description": "A retry carrying the same key within 24 hours receives the original response."},
-		}},
+		"openapi":    "3.0.3",
+		"info":       object{"title": title, "version": version},
+		"paths":      paths,
+		"components": object{"schemas": b.schemas, "parameters": platformParameters},
 	})
 }
 
@@ -124,12 +102,33 @@ func (r *Release) OpenAPI(title string) ([]byte, error) {
 	return OpenAPI(title, r.Version, r.Operations)
 }
 
+// Schemas of the error envelope's members that every format shares.
+var (
+	errorTypeSchema = object{"type": "string", "enum": []string{ErrorInvalidRequest, ErrorAuthentication, ErrorPermission, ErrorConflict, ErrorRateLimit, ErrorOperation, ErrorPlatform},
+		"description": "What the caller should do: correct the request, authenticate, ask for access, wait for the other request, slow down, handle the operation's refusal, or retry later."}
+	errorParamSchema  = object{"type": "string", "description": "The first request value at fault, such as body.email."}
+	fieldErrorsSchema = object{"type": "array", "description": "Every request value at fault, for validation_failed.", "items": object{
+		"type": "object", "required": []string{"param", "code", "message"},
+		"properties": object{"param": object{"type": "string"}, "code": object{"type": "string", "enum": []string{FieldRequired, FieldUnknown, FieldInvalid}}, "message": object{"type": "string"}},
+	}}
+	errorDocSchema = object{"type": "string", "description": "Documentation of the code."}
+)
+
+var platformParameters = object{
+	"ApiVersion": object{"name": HeaderVersion, "in": "header", "schema": object{"type": "string"},
+		"description": "A release such as 2026-12. Defaults to the version the service account is pinned to."},
+	"IdempotencyKey": object{"name": HeaderIdempotencyKey, "in": "header", "schema": object{"type": "string", "maxLength": 255},
+		"description": "A retry carrying the same key within 24 hours receives the original response."},
+}
+
 type builder struct {
 	schemas object
 	owners  map[string]string // component name → digest of the model it holds, or platformOwner
 	names   map[string]string // model name → component name, for the revision being rendered
 	models  map[string]*Schema
 	paged   bool // whether any operation returns a Page
+	// typeArrays writes nullable as a type array, as OpenAPI 3.1 does.
+	typeArrays bool
 }
 
 // The platform's own components. platformOwner is never a model digest, so an
@@ -146,6 +145,28 @@ var pageSchema = object{"type": "object", "required": []string{"hasMore", "nextC
 	"nextCursor": object{"type": "string", "nullable": true, "description": "Pass as cursor to fetch the next page. Null on the last page."},
 }}
 
+// paths renders every operation still in the API, keyed by path and method.
+func (b *builder) paths(operations map[string]*Revision, render func(string, *Revision) object) (object, error) {
+	paths := object{}
+	for _, id := range slices.Sorted(maps.Keys(operations)) {
+		rev := operations[id]
+		if rev == nil || rev.Removed {
+			continue
+		}
+		item, _ := paths[rev.Path].(object)
+		if item == nil {
+			item = object{}
+			paths[rev.Path] = item
+		}
+		method := strings.ToLower(rev.Method)
+		if item[method] != nil {
+			return nil, fmt.Errorf("%s: %s %s is declared twice", id, rev.Method, rev.Path)
+		}
+		item[method] = render(id, rev)
+	}
+	return paths, nil
+}
+
 // page wraps a list response's items in the Page envelope.
 func (b *builder) page(items object) object {
 	b.paged = true
@@ -155,24 +176,37 @@ func (b *builder) page(items object) object {
 	}}
 }
 
-// operation renders one revision. Models keep their name as the component
-// name; a model that differs from one already published under that name is
-// published as Name.operationId.
+// operation renders one revision as OpenAPI 3.0.3.
 func (b *builder) operation(id string, rev *Revision) object {
-	b.models, b.names = rev.Models, map[string]string{}
-	for _, name := range slices.Sorted(maps.Keys(rev.Models)) {
-		digest := closureDigest(name, rev.Models)
-		component := name
-		if owner, taken := b.owners[name]; taken && owner != digest {
-			component = name + "." + id
+	op := b.describe(id, rev)
+	params := b.params(rev)
+	if rev.Paginated {
+		params = append(params,
+			object{"name": ParamLimit, "in": InQuery, "schema": object{"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}, "description": "Page size."},
+			object{"name": ParamCursor, "in": InQuery, "schema": object{"type": "string"}, "description": "The nextCursor value from the previous page."})
+	}
+	op["parameters"] = params
+	responses := object{}
+	for status, r := range rev.Responses {
+		response := object{"description": responseDescription(r)}
+		if r.Schema != nil {
+			schema := b.schema(r.Schema)
+			if rev.Paginated && status == "200" {
+				schema = b.page(schema)
+			}
+			response["content"] = object{contentType(r.ContentType): object{"schema": schema}}
 		}
-		b.owners[component] = digest
-		b.names[name] = component
+		responses[status] = response
 	}
-	for name, component := range b.names {
-		b.schemas[component] = b.schema(rev.Models[name])
-	}
+	b.failures(responses, rev, errorComponent)
+	op["responses"] = responses
+	return op
+}
 
+// describe publishes the revision's models and renders what every format
+// says of an operation: its documentation, settings and request body.
+func (b *builder) describe(id string, rev *Revision) object {
+	b.publishModels(id, rev)
 	op := object{"operationId": id}
 	set := func(key string, value any, when bool) {
 		if when {
@@ -190,10 +224,38 @@ func (b *builder) operation(id string, rev *Revision) object {
 		op["deprecated"] = true
 		set("x-deprecated-note", rev.Deprecated.Note, rev.Deprecated.Note != "")
 	}
+	if rev.Body != nil {
+		op["requestBody"] = object{"required": rev.Body.Required, "content": object{contentType(rev.Body.ContentType): object{"schema": b.schema(&rev.Body.Schema)}}}
+	}
+	return op
+}
 
+// publishModels keeps each model's name as its component name; a model that
+// differs from one already published under that name is published as
+// Name.operationId.
+func (b *builder) publishModels(id string, rev *Revision) {
+	b.models, b.names = rev.Models, map[string]string{}
+	for _, name := range slices.Sorted(maps.Keys(rev.Models)) {
+		digest := closureDigest(name, rev.Models)
+		component := name
+		if owner, taken := b.owners[name]; taken && owner != digest {
+			component = name + "." + id
+		}
+		b.owners[component] = digest
+		b.names[name] = component
+	}
+	for name, component := range b.names {
+		b.schemas[component] = b.schema(rev.Models[name])
+	}
+}
+
+// dedupes reports whether the platform applies Idempotency-Key to rev.
+func dedupes(rev *Revision) bool { return IsWrite(rev.Method) && !rev.NoDedupe }
+
+// params are the platform's headers followed by the declared parameters.
+func (b *builder) params(rev *Revision) []any {
 	params := []any{object{"$ref": "#/components/parameters/ApiVersion"}}
-	dedupe := IsWrite(rev.Method) && !rev.NoDedupe
-	if dedupe {
+	if dedupes(rev) {
 		params = append(params, object{"$ref": "#/components/parameters/IdempotencyKey"})
 	}
 	for _, p := range rev.Params {
@@ -209,38 +271,24 @@ func (b *builder) operation(id string, rev *Revision) object {
 		}
 		params = append(params, param)
 	}
-	if rev.Paginated {
-		params = append(params,
-			object{"name": ParamLimit, "in": InQuery, "schema": object{"type": "integer", "minimum": 1, "maximum": 1000, "default": 100}, "description": "Page size."},
-			object{"name": ParamCursor, "in": InQuery, "schema": object{"type": "string"}, "description": "The nextCursor value from the previous page."})
-	}
-	op["parameters"] = params
+	return params
+}
 
-	if rev.Body != nil {
-		op["requestBody"] = object{"required": rev.Body.Required, "content": object{contentType(rev.Body.ContentType): object{"schema": b.schema(&rev.Body.Schema)}}}
+func responseDescription(r *Response) string {
+	if r.Description == "" {
+		return "Success"
 	}
+	return r.Description
+}
 
-	responses := object{}
-	for status, r := range rev.Responses {
-		description := r.Description
-		if description == "" {
-			description = "Success"
-		}
-		response := object{"description": description}
-		if r.Schema != nil {
-			schema := b.schema(r.Schema)
-			if rev.Paginated && status == "200" {
-				schema = b.page(schema)
-			}
-			response["content"] = object{contentType(r.ContentType): object{"schema": schema}}
-		}
-		responses[status] = response
-	}
+// failures adds the platform's error responses and the declared errors, each
+// the component named envelope.
+func (b *builder) failures(responses object, rev *Revision, envelope string) {
 	failures := map[int][]string{
 		400: {CodeValidationFailed}, 401: {CodeUnauthenticated}, 403: {CodePermissionDenied, CodeBlocked},
 		429: {CodeRateLimited}, 502: {CodeUpstreamError}, 503: {CodeUnavailable},
 	}
-	if dedupe {
+	if dedupes(rev) {
 		failures[409] = []string{CodeKeyReused, CodeRequestInProgress}
 	}
 	for _, e := range rev.Errors {
@@ -251,11 +299,9 @@ func (b *builder) operation(id string, rev *Revision) object {
 		responses[strconv.Itoa(status)] = object{
 			"description":   "Error: " + strings.Join(codes, ", "),
 			"x-error-codes": codes,
-			"content":       object{"application/json": object{"schema": object{"$ref": "#/components/schemas/" + errorComponent}}},
+			"content":       object{"application/json": object{"schema": object{"$ref": "#/components/schemas/" + envelope}}},
 		}
 	}
-	op["responses"] = responses
-	return op
 }
 
 func (b *builder) schema(s *Schema) object {
@@ -393,9 +439,6 @@ func (b *builder) schema(s *Schema) object {
 	if description := strings.TrimSpace(s.Description + " " + note); description != "" {
 		out["description"] = description
 	}
-	if s.Nullable {
-		out["nullable"] = true
-	}
 	if s.Deprecated != nil {
 		out["deprecated"] = true
 	}
@@ -404,6 +447,13 @@ func (b *builder) schema(s *Schema) object {
 	}
 	if len(s.Example) > 0 {
 		out["example"] = s.Example
+	}
+	switch {
+	case !s.Nullable:
+	case b.typeArrays:
+		out = orNull(out)
+	default:
+		out["nullable"] = true
 	}
 	return out
 }
