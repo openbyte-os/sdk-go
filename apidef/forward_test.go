@@ -73,6 +73,9 @@ func TestAForwardedCallSendsTheCheckedRequest(t *testing.T) {
 	if err != nil || calls[0].Path != "/api/v1/offers/of_1" || string(res.Body) != `{"data":{"display_name":"Spring","id":"of_1"},"meta":{"trace_id":"tr_1"}}` {
 		t.Fatalf("%v %v: %s", err, calls, res.Body)
 	}
+	if res.Headers.Get("X-Content-Type-Options") != "nosniff" {
+		t.Errorf("a forwarded response can be sniffed: %v", res.Headers)
+	}
 	_, _, err = forward(t, doc, "createOffer", &Request{Body: []byte(`{"display_name": "Spring", "extra": 1}`)}, func(*BackendCall) *BackendReply { return &BackendReply{Status: 204} })
 	if err == nil {
 		t.Fatal("an undeclared field reached the app")

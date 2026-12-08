@@ -781,6 +781,11 @@ func (x *execution) send(call *BackendCall) (*BackendReply, error) {
 // respond encodes the outcome for the caller.
 func (x *execution) respond(out *outcome, rev *Revision) (*Result, error) {
 	res := &Result{Status: out.status, Headers: http.Header{}}
+	if x.forward != nil {
+		// The app writes a forwarded body, which the caller's browser must not
+		// read as another type than the contract declares.
+		res.Headers.Set("X-Content-Type-Options", "nosniff")
+	}
 	for name, value := range out.header {
 		if s, ok := text(value); ok && !reservedHeader(name) {
 			res.Headers.Set(name, s)
