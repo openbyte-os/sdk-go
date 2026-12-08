@@ -204,7 +204,7 @@ func (c *comparer) schema(path string, a, b *Schema, request bool) {
 	if a.Nullable != b.Nullable || !sameJSON(a.Default, b.Default) || !sameNumber(a.Min, b.Min) || !sameNumber(a.Max, b.Max) || a.Pattern != b.Pattern {
 		c.add(Breaking, path, "constraints or default changed")
 	}
-	c.keywords(path, a, b, request)
+	c.keywords(path, a, b)
 
 	switch a.Type {
 	case TypeRef:

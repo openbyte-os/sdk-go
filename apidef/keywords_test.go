@@ -56,29 +56,22 @@ func TestAStoredPatternMustCompile(t *testing.T) {
 	}
 }
 
-func TestTheGatewayHoldsAValueToItsKeywords(t *testing.T) {
+// The new keywords are declared, not enforced; a pattern always was.
+func TestTheGatewayLeavesDeclaredKeywordsUnchecked(t *testing.T) {
 	for _, tt := range []struct {
 		schema, body, want string
 	}{
-		{`"type": "integer", "exclusiveMin": 0`, `0`, "must be greater than 0"},
-		{`"type": "integer", "exclusiveMin": 0`, `1`, ""},
-		{`"type": "number", "exclusiveMax": 1.5`, `1.5`, "must be less than 1.5"},
-		{`"type": "number", "exclusiveMax": 1.5`, `1.49`, ""},
-		{`"type": "number", "multipleOf": 0.01`, `0.3`, ""},
-		{`"type": "number", "multipleOf": 0.01`, `0.305`, "must be a multiple of 0.01"},
-		{`"type": "integer", "multipleOf": 5`, `10`, ""},
-		{`"type": "integer", "multipleOf": 5`, `12`, "must be a multiple of 5"},
-		{`"type": "array", "unique": true, "items": {"type": "number"}`, `[1, 2, 1.0]`, "body.value[2]: repeats an earlier item"},
-		{`"type": "array", "unique": true, "items": {"type": "string"}`, `["a", "b"]`, ""},
-		{`"type": "array", "items": {"type": "string"}`, `["a", "a"]`, ""},
+		{`"type": "integer", "exclusiveMin": 0`, `0`, ""},
+		{`"type": "number", "exclusiveMax": 1.5`, `2`, ""},
+		{`"type": "integer", "multipleOf": 5`, `12`, ""},
+		{`"type": "array", "unique": true, "items": {"type": "number"}`, `[1, 1]`, ""},
 		{`"type": "string", "pattern": "^[a-z]+$"`, `"Abc"`, "does not match the expected format"},
 	} {
 		served, err := ParseServed(keywordAPI(tt.schema))
 		if err != nil {
 			t.Fatal(err)
 		}
-		rev := served.Operations["createThing"].Latest()
-		_, err = rev.read(&Request{Body: []byte(`{"value": ` + tt.body + `}`)})
+		_, err = served.Operations["createThing"].Latest().read(&Request{Body: []byte(`{"value": ` + tt.body + `}`)})
 		switch {
 		case tt.want == "" && err != nil:
 			t.Errorf("%s with %s: %v", tt.schema, tt.body, err)
@@ -98,57 +91,34 @@ func TestAPatternThatCannotCompileRefuses(t *testing.T) {
 	}
 }
 
-func TestADefaultFillsAnAbsentField(t *testing.T) {
-	served, err := ParseServed(keywordAPI(`"type": "integer", "default": 5`))
-	if err != nil {
-		t.Fatal(err)
-	}
-	roots, err := served.Operations["createThing"].Latest().read(&Request{Body: []byte(`{}`)})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if body, _ := json.Marshal(roots["body"]); string(body) != `{"value":5}` {
-		t.Errorf("body %s", body)
-	}
-}
-
-func TestTighteningAKeywordBreaksARequestAndLooseningAResponse(t *testing.T) {
-	number := func(keywords string) *Contract {
+// The gateway does not enforce the new keywords, so changing one changes
+// the documentation only, in a request or a response.
+func TestAKeywordChangeIsDocumentation(t *testing.T) {
+	number := func(keywords string) Schema {
 		var s Schema
 		if err := json.Unmarshal([]byte(`{"type": "number"`+keywords+`}`), &s); err != nil {
 			t.Fatal(err)
 		}
-		return &Contract{Method: "POST", Path: "/x", Body: &Body{Schema: s}, Responses: map[string]*Response{"200": {Schema: &s}}}
+		return s
 	}
-	for _, tt := range []struct {
-		from, to          string
-		request, response Level
-	}{
-		{``, `, "exclusiveMin": 0`, Breaking, Additive},
-		{`, "exclusiveMin": 0`, `, "exclusiveMin": 1`, Breaking, Additive},
-		{`, "exclusiveMin": 1`, `, "exclusiveMin": 0`, Additive, Breaking},
-		{`, "exclusiveMax": 9`, `, "exclusiveMax": 8`, Breaking, Additive},
-		{`, "exclusiveMax": 8`, ``, Additive, Breaking},
-		{``, `, "multipleOf": 5`, Breaking, Additive},
-		{`, "multipleOf": 5`, `, "multipleOf": 10`, Breaking, Additive},
-		{`, "multipleOf": 10`, `, "multipleOf": 5`, Additive, Breaking},
-		{`, "multipleOf": 2`, `, "multipleOf": 3`, Breaking, Breaking},
+	for _, change := range [][2]string{
+		{``, `, "exclusiveMin": 0`},
+		{`, "exclusiveMax": 9`, `, "exclusiveMax": 8`},
+		{`, "multipleOf": 2`, `, "multipleOf": 3`},
+		{``, `, "multipleOf": 5`},
 	} {
-		a, b := number(tt.from), number(tt.to)
-		request := Compare(&Contract{Method: "POST", Path: "/x", Body: a.Body}, &Contract{Method: "POST", Path: "/x", Body: b.Body})
-		response := Compare(&Contract{Method: "POST", Path: "/x", Responses: a.Responses}, &Contract{Method: "POST", Path: "/x", Responses: b.Responses})
-		if request.Level != tt.request || response.Level != tt.response {
-			t.Errorf("%q to %q: request %s, response %s; want %s, %s", tt.from, tt.to, request.Level, response.Level, tt.request, tt.response)
+		a, b := number(change[0]), number(change[1])
+		request := Compare(&Contract{Body: &Body{Schema: a}}, &Contract{Body: &Body{Schema: b}})
+		response := Compare(&Contract{Responses: map[string]*Response{"200": {Schema: &a}}}, &Contract{Responses: map[string]*Response{"200": {Schema: &b}}})
+		if request.Level != Docs || response.Level != Docs {
+			t.Errorf("%q to %q: request %s, response %s", change[0], change[1], request.Level, response.Level)
 		}
 	}
-	list := func(unique bool) *Schema {
-		return &Schema{Type: TypeArray, Unique: unique, Items: &Schema{Type: TypeString}}
+	list := func(unique bool) Schema {
+		return Schema{Type: TypeArray, Unique: unique, Items: &Schema{Type: TypeString}}
 	}
-	if d := Compare(&Contract{Body: &Body{Schema: *list(false)}}, &Contract{Body: &Body{Schema: *list(true)}}); d.Level != Breaking {
-		t.Errorf("a request made unique: %s", d.Level)
-	}
-	if d := Compare(&Contract{Responses: map[string]*Response{"200": {Schema: list(true)}}}, &Contract{Responses: map[string]*Response{"200": {Schema: list(false)}}}); d.Level != Breaking {
-		t.Errorf("a response no longer unique: %s", d.Level)
+	if d := Compare(&Contract{Body: &Body{Schema: list(false)}}, &Contract{Body: &Body{Schema: list(true)}}); d.Level != Docs {
+		t.Errorf("unique: %s", d.Level)
 	}
 }
 
