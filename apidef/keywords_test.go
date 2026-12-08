@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // keywordAPI is an API whose createThing takes a body field of schema.
@@ -17,16 +18,17 @@ func keywordAPI(schema string) []byte {
 
 func TestAKeywordNoValueCanMeetIsRefused(t *testing.T) {
 	for schema, want := range map[string]string{
-		`"type": "string", "pattern": "a(b"`:                                                `pattern "a(b" is not a regular expression`,
-		`"type": "string", "exclusiveMin": 1`:                                               "exclusiveMin, exclusiveMax and multipleOf bound a number, not a string",
-		`"type": "integer", "min": 1, "exclusiveMin": 0`:                                    "takes min or exclusiveMin",
-		`"type": "integer", "max": 1, "exclusiveMax": 2`:                                    "takes min or exclusiveMin",
-		`"type": "integer", "exclusiveMin": 5, "exclusiveMax": 5`:                           "no value is within its bounds",
-		`"type": "integer", "min": 5, "exclusiveMax": 5`:                                    "no value is within its bounds",
-		`"type": "integer", "min": 6, "max": 5`:                                             "no value is within its bounds",
-		`"type": "number", "multipleOf": 0`:                                                 "multipleOf must be greater than 0",
-		`"type": "string", "unique": true`:                                                  "unique holds an array of scalars",
-		`"type": "array", "unique": true, "items": {"type": "object"}`:                      "unique holds an array of scalars",
+		`"type": "string", "pattern": "a(b"`:                           `pattern "a(b" is not a regular expression`,
+		`"type": "string", "exclusiveMin": 1`:                          "exclusiveMin, exclusiveMax and multipleOf bound a number, not a string",
+		`"type": "integer", "min": 1, "exclusiveMin": 0`:               "takes min or exclusiveMin",
+		`"type": "integer", "max": 1, "exclusiveMax": 2`:               "takes min or exclusiveMin",
+		`"type": "integer", "exclusiveMin": 5, "exclusiveMax": 5`:      "no value is within its bounds",
+		`"type": "integer", "min": 5, "exclusiveMax": 5`:               "no value is within its bounds",
+		`"type": "integer", "min": 6, "max": 5`:                        "no value is within its bounds",
+		`"type": "number", "multipleOf": 0`:                            "multipleOf must be greater than 0",
+		`"type": "string", "unique": true`:                             "unique holds an array of scalars",
+		`"type": "array", "unique": true, "items": {"type": "object"}`: "unique holds an array of scalars",
+		`"type": "array", "unique": true, "items": {"type": "oneOf", "discriminator": "kind", "variants": {"a": {"type": "object", "fields": [{"name": "kind", "type": "string"}]}}}`: "unique holds an array of scalars",
 		`"type": "integer", "min": 1, "default": 0`:                                         "default 0 does not meet its own schema",
 		`"type": "string", "default": 5`:                                                    "default 5 does not meet its own schema",
 		`"type": "integer", "exclusiveMin": 1, "default": 1`:                                "default 1 is not greater than 1",
@@ -238,5 +240,38 @@ func TestADefaultFillsEveryItem(t *testing.T) {
 	}
 	if body, _ := json.Marshal(roots["body"]); string(body) != `{"value":[{"kind":"a"},{"kind":"a"}]}` {
 		t.Errorf("body %s", body)
+	}
+}
+
+// Renaming a model that holds itself is compared to an end: each model pair
+// is compared once.
+func TestARecursiveModelRenamedIsComparedToAnEnd(t *testing.T) {
+	node := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/nodes", "responses": {"200": {"schema": {"type": "ref", "ref": "Node"}}},
+	  "models": {"Node": {"type": "object", "fields": [{"name": "children", "type": "array", "items": {"type": "ref", "ref": "Node"}}]}}}`)
+	tree := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/nodes", "responses": {"200": {"schema": {"type": "ref", "ref": "Tree"}}},
+	  "models": {"Tree": {"type": "object", "fields": [{"name": "children", "type": "array", "items": {"type": "ref", "ref": "Tree"}}]}}}`)
+	done := make(chan Diff, 1)
+	go func() { done <- Compare(&node.Contract, &tree.Contract) }()
+	select {
+	case d := <-done:
+		if d.Level != Docs {
+			t.Errorf("%s: %+v", d.Level, d.Changes)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("comparing a renamed recursive model did not finish")
+	}
+}
+
+// A ref's own description stands when the shape it refers to is compared
+// inline, so one moved into a model with the same description is unchanged.
+func TestARefsOwnDescriptionIsCompared(t *testing.T) {
+	inline := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/things", "responses": {"200": {"schema": {"type": "object", "fields": [
+	  {"name": "kind", "type": "enum", "description": "What the thing is.", "enum": [{"value": "a"}]}]}}}}`)
+	shared := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/things", "responses": {"200": {"schema": {"type": "object", "fields": [
+	  {"name": "kind", "type": "ref", "ref": "Kind", "description": "What the thing is."}]}}},
+	  "models": {"Kind": {"type": "enum", "description": "A kind.", "enum": [{"value": "a"}]}}}`)
+	d := Compare(&inline.Contract, &shared.Contract)
+	if slices.ContainsFunc(d.Changes, func(c Change) bool { return strings.Contains(c.Detail, "description") }) {
+		t.Errorf("the ref's own description was not compared: %+v", d.Changes)
 	}
 }
