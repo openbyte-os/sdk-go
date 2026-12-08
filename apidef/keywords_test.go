@@ -3,6 +3,7 @@ package apidef
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -169,5 +170,73 @@ func TestCompileWritesTheNewKeywords(t *testing.T) {
 	}
 	if want := `"exclusiveMaximum":true,"exclusiveMinimum":true,"maximum":1,"minimum":0,"multipleOf":0.25`; !strings.Contains(string(public), want) {
 		t.Errorf("3.0: %s", public)
+	}
+}
+
+// A default that leads back to its own field is refused, not filled in
+// without end.
+func TestADefaultThatLeadsBackToItselfIsRefused(t *testing.T) {
+	for name, models := range map[string]string{
+		"itself": `"Node": {"type": "object", "fields": [{"name": "child", "since": "1.0.0", "type": "ref", "ref": "Node", "default": {}}]}`,
+		"a pair": `"Node": {"type": "object", "fields": [{"name": "child", "since": "1.0.0", "type": "ref", "ref": "Leaf", "default": {}}]},
+		  "Leaf": {"type": "object", "fields": [{"name": "parent", "since": "1.0.0", "type": "ref", "ref": "Node", "default": {}}]}`,
+	} {
+		raw := []byte(`{"format": "openbyte.api/2", "appVersion": "1.0.0", "operations": {"createNode": {
+		  "method": "POST", "path": "/v1/nodes", "responses": {"204": {}}, "body": {"required": true, "type": "ref", "ref": "Node"}}},
+		  "models": {` + models + `}}`)
+		if _, err := ParseServed(raw); err == nil || !strings.Contains(err.Error(), "has a default that leads back to itself") {
+			t.Errorf("%s: %v", name, err)
+		}
+		api := &API{}
+		if err := json.Unmarshal(raw, api); err != nil {
+			t.Fatal(err)
+		}
+		rev, err := api.Source().revision("createNode")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := rev.read(&Request{Body: []byte(`{}`)}); err == nil || !strings.Contains(err.Error(), "leads back to itself") {
+			t.Errorf("%s at the gateway: %v", name, err)
+		}
+	}
+}
+
+// A shape moved out of a model is still compared field by field beneath the
+// first level.
+func TestAShapeMovedOutOfAModelIsComparedAllTheWayDown(t *testing.T) {
+	modelled := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/nodes", "responses": {"200": {"schema": {"type": "ref", "ref": "Node"}}},
+	  "models": {"Node": {"type": "object", "fields": [{"name": "id", "type": "string", "required": true}, {"name": "child", "type": "ref", "ref": "Node"}]}}}`)
+	inline := parseRevision(t, `{"since": "2026-10-01", "method": "GET", "path": "/nodes", "responses": {"200": {"schema": {"type": "object", "fields": [
+	  {"name": "id", "type": "string", "required": true}, {"name": "child", "type": "object", "fields": [{"name": "name", "type": "integer"}]}]}}}}`)
+	d := Compare(&modelled.Contract, &inline.Contract)
+	if d.Level != Breaking || !slices.ContainsFunc(d.Changes, func(c Change) bool { return c.Path == "response.200.child.id" }) {
+		t.Errorf("%s: %+v", d.Level, d.Changes)
+	}
+}
+
+// A default a ref declares for itself counts when the shape moves inline.
+func TestARefsOwnDefaultIsCompared(t *testing.T) {
+	withDefault := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/things", "responses": {"204": {}},
+	  "body": {"type": "object", "fields": [{"name": "kind", "type": "ref", "ref": "Kind", "default": "a"}]},
+	  "models": {"Kind": {"type": "enum", "enum": [{"value": "a"}, {"value": "b"}]}}}`)
+	without := parseRevision(t, `{"since": "2026-10-01", "method": "POST", "path": "/things", "responses": {"204": {}},
+	  "body": {"type": "object", "fields": [{"name": "kind", "type": "enum", "enum": [{"value": "a"}, {"value": "b"}]}]}}`)
+	if d := Compare(&withDefault.Contract, &without.Contract); d.Level != Breaking {
+		t.Errorf("%s: %+v", d.Level, d.Changes)
+	}
+}
+
+// Each item of a list has its own defaults filled in.
+func TestADefaultFillsEveryItem(t *testing.T) {
+	served, err := ParseServed(keywordAPI(`"type": "array", "items": {"type": "object", "fields": [{"name": "kind", "since": "1.0.0", "type": "string", "default": "a"}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots, err := served.Operations["createThing"].Latest().read(&Request{Body: []byte(`{"value": [{}, {}]}`)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if body, _ := json.Marshal(roots["body"]); string(body) != `{"value":[{"kind":"a"},{"kind":"a"}]}` {
+		t.Errorf("body %s", body)
 	}
 }

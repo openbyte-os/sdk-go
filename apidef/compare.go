@@ -54,16 +54,17 @@ type Diff struct {
 
 // Compare classifies the move from contract a to contract b.
 func Compare(a, b *Contract) Diff {
-	c := &comparer{a: a, b: b, seen: map[string]bool{}}
+	c := &comparer{a: a, b: b, seen: map[string]bool{}, refactoring: map[refactoring]bool{}}
 	c.contract()
 	sort.SliceStable(c.diff.Changes, func(i, j int) bool { return c.diff.Changes[i].Path < c.diff.Changes[j].Path })
 	return c.diff
 }
 
 type comparer struct {
-	a, b *Contract
-	diff Diff
-	seen map[string]bool // model pairs already being compared
+	a, b        *Contract
+	diff        Diff
+	seen        map[string]bool // model pairs already being compared
+	refactoring map[refactoring]bool
 }
 
 func (c *comparer) add(level Level, path, format string, args ...any) {
@@ -312,8 +313,10 @@ func (c *comparer) schema(path string, a, b *Schema, request bool) {
 // refactored compares a value that moved into, out of or between models by
 // the shape each side describes, since the wire carries no model names.
 func (c *comparer) refactored(path string, a, b *Schema, request bool) {
-	pair := fmt.Sprint(request, " ", a.Ref, ">", b.Ref)
-	if c.seen[pair] {
+	// The nodes themselves, not their model names, tell one comparison from
+	// another: every inline shape has the same empty name.
+	pair := refactoring{a, b, request}
+	if c.refactoring[pair] {
 		return
 	}
 	shapeA, shapeB := inlined(a, c.a.Models), inlined(b, c.b.Models)
@@ -321,14 +324,29 @@ func (c *comparer) refactored(path string, a, b *Schema, request bool) {
 		c.add(Breaking, path, "refers to an unknown model")
 		return
 	}
-	c.add(Docs, path, "model %q became %q", a.Ref, b.Ref)
-	c.seen[pair] = true
+	c.add(Docs, path, "%s", movedBetweenModels(a.Ref, b.Ref))
+	c.refactoring[pair] = true
 	c.schema(path, shapeA, shapeB, request)
-	delete(c.seen, pair)
+	delete(c.refactoring, pair)
+}
+
+type refactoring struct {
+	a, b    *Schema
+	request bool
+}
+
+func movedBetweenModels(from, to string) string {
+	switch {
+	case from == "":
+		return "moved into model " + to
+	case to == "":
+		return "moved out of model " + from
+	}
+	return "model " + from + " became " + to
 }
 
 // inlined is s with the model it refers to in its place, keeping what s
-// says of itself: nullable, a description or a deprecation.
+// says of itself: nullable, a default, a description or a deprecation.
 func inlined(s *Schema, models map[string]*Schema) *Schema {
 	if s.Type != TypeRef {
 		return s
@@ -339,6 +357,9 @@ func inlined(s *Schema, models map[string]*Schema) *Schema {
 	}
 	out := *model
 	out.Nullable = out.Nullable || s.Nullable
+	if len(s.Default) > 0 {
+		out.Default = s.Default
+	}
 	if s.Description != "" {
 		out.Description = s.Description
 	}

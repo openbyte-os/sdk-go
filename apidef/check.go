@@ -65,6 +65,19 @@ type checker struct {
 	// value came from a caller, and such a field is a problem.
 	strip    bool
 	problems []FieldError
+	// defaulting holds the fields whose defaults are being checked.
+	defaulting map[*Field]bool
+}
+
+func (k *checker) mark(f *Field, filling bool) {
+	if k.defaulting == nil {
+		k.defaulting = map[*Field]bool{}
+	}
+	if filling {
+		k.defaulting[f] = true
+	} else {
+		delete(k.defaulting, f)
+	}
 }
 
 func (k *checker) fail(path, format string, args ...any) {
@@ -302,10 +315,17 @@ func (k *checker) object(path string, s *Schema, v any) any {
 		if k.strip && present && value == nil && !f.Required && !f.Nullable {
 			present = false
 		}
+		filled := false
 		if !present && len(f.Default) > 0 && !k.strip {
 			if fallback, err := decodeJSON(f.Default); err == nil {
-				value, present = fallback, true
+				value, present, filled = fallback, true, true
 			}
+		}
+		// A default object can lead back to the same field, whose default
+		// would then be filled in again without end.
+		if filled && k.defaulting[f] {
+			k.fail(at, "has a default that leads back to itself")
+			continue
 		}
 		variant := slices.Contains(variants, f.Name)
 		switch {
@@ -317,6 +337,10 @@ func (k *checker) object(path string, s *Schema, v any) any {
 			if f.Required || (variant && k.needed(&f.Schema)) {
 				k.fail(at, "is required")
 			}
+		case filled:
+			k.mark(f, true)
+			out[f.Name] = k.value(at, &f.Schema, value)
+			k.mark(f, false)
 		default:
 			out[f.Name] = k.value(at, &f.Schema, value)
 		}
