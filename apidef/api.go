@@ -59,13 +59,11 @@ func (a *API) Source() *Source {
 // ParseServed decodes what an app serves at app.PathAPI, in either layout,
 // as the latest form the platform folds.
 func ParseServed(raw []byte) (*Served, error) {
-	var head struct {
-		Format string `json:"format"`
+	format, err := formatOf(raw)
+	if err != nil {
+		return nil, err
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return nil, fmt.Errorf("api definition: %w", err)
-	}
-	if head.Format != FormatAPI {
+	if format != FormatAPI {
 		served := &Served{}
 		if err := json.Unmarshal(raw, served); err != nil {
 			return nil, fmt.Errorf("api definition: %w", err)
@@ -75,13 +73,33 @@ func ParseServed(raw []byte) (*Served, error) {
 		}
 		return served, nil
 	}
+	api, doc, err := parseAPI(raw)
+	if err != nil {
+		return nil, err
+	}
+	return &Served{Built: api.Built, Document: doc}, nil
+}
+
+// formatOf reads the layout a served document names.
+func formatOf(raw []byte) (string, error) {
+	var head struct {
+		Format string `json:"format"`
+	}
+	if err := json.Unmarshal(raw, &head); err != nil {
+		return "", fmt.Errorf("api definition: %w", err)
+	}
+	return head.Format, nil
+}
+
+// parseAPI decodes a FormatAPI document and its latest form, validated.
+func parseAPI(raw []byte) (*API, *Document, error) {
 	api := &API{}
 	if err := json.Unmarshal(raw, api); err != nil {
-		return nil, fmt.Errorf("api definition: %w", err)
+		return nil, nil, fmt.Errorf("api definition: %w", err)
 	}
 	doc, err := LatestOf(api.Source())
 	if err != nil {
-		return nil, fmt.Errorf("api definition: %w", err)
+		return nil, nil, fmt.Errorf("api definition: %w", err)
 	}
-	return &Served{Built: api.Built, Document: doc}, nil
+	return api, doc, nil
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -103,5 +104,18 @@ func TestHandlerServesAnAPIAsDeclared(t *testing.T) {
 	}
 	if _, err := Handler(apiWith(t, `{"name": "display_name"`, `{"name": "displayName"`), day("2026-12-08")); err == nil {
 		t.Fatal("served an API with a camelCase field")
+	}
+}
+
+func TestABasePathIsAPlainAbsolutePath(t *testing.T) {
+	for base, ok := range map[string]bool{
+		"/api": true, "/api/v2": true, "": true,
+		"api": false, "//evil": false, "/api/": false, "/a/../b": false, "/a/./b": false, "/a?x=1": false, "/a#b": false,
+		"/a%2fb": false, "/a b": false, "/{tenant}": false, "/a\\b": false, "http://evil": false,
+	} {
+		_, err := ParseServed(apiWith(t, `"basePath": "/api"`, `"basePath": `+strconv.Quote(base)))
+		if (err == nil) != ok {
+			t.Errorf("basePath %q: %v", base, err)
+		}
 	}
 }

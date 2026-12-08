@@ -94,16 +94,14 @@ func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error)
 	}), nil
 }
 
-// servedBody is what Handler serves for raw, built on built: an FormatAPI
-// document as the app wrote it, or the latest form of an older one.
+// servedBody is what Handler serves for raw, built on the day built: a
+// FormatAPI document as the app wrote it, or the latest form of an older one.
 func servedBody(raw []byte, built Date) (*Document, []byte, error) {
-	var head struct {
-		Format string `json:"format"`
+	format, err := formatOf(raw)
+	if err != nil {
+		return nil, nil, err
 	}
-	if err := json.Unmarshal(raw, &head); err != nil {
-		return nil, nil, fmt.Errorf("api definition: %w", err)
-	}
-	if head.Format != FormatAPI {
+	if format != FormatAPI {
 		doc, err := Parse(raw)
 		if err != nil {
 			return nil, nil, err
@@ -111,13 +109,9 @@ func servedBody(raw []byte, built Date) (*Document, []byte, error) {
 		body, err := json.Marshal(Served{Built: built, Document: doc})
 		return doc, body, err
 	}
-	api := &API{}
-	if err := json.Unmarshal(raw, api); err != nil {
-		return nil, nil, fmt.Errorf("api definition: %w", err)
-	}
-	doc, err := LatestOf(api.Source())
+	api, doc, err := parseAPI(raw)
 	if err != nil {
-		return nil, nil, fmt.Errorf("api definition: %w", err)
+		return nil, nil, err
 	}
 	api.Built = built
 	body, err := json.Marshal(api)

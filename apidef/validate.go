@@ -59,6 +59,9 @@ func (d *Document) validate(latest bool) error {
 	if d.Format != Format && d.Format != FormatAPI {
 		fail("format must be %q or %q", Format, FormatAPI)
 	}
+	if d.Format == FormatAPI && !validBasePath(d.BasePath) {
+		fail("basePath %q must be empty or an absolute path, without a trailing slash, that names no query or placeholder", d.BasePath)
+	}
 	if d.Format == FormatAPI && (len(d.App) > 0 || len(d.Enums) > 0) {
 		fail("an %s document is the app's own API: it has no app section or enum translations", FormatAPI)
 	}
@@ -218,6 +221,17 @@ func (r *Revision) Validate() error {
 
 func (r *Revision) problems() []string { return r.problemsIn(Format) }
 
+// validBasePath reports whether path can prefix an endpoint's path: empty, or
+// absolute with plain segments.
+func validBasePath(path string) bool {
+	if path == "" {
+		return true
+	}
+	segments := strings.Split(path[min(1, len(path)):], "/")
+	return path[0] == '/' && !strings.HasSuffix(path, "/") && !strings.ContainsAny(path, "?#\\% \t\r\n{}") &&
+		!slices.Contains(segments, "") && !slices.Contains(segments, ".") && !slices.Contains(segments, "..")
+}
+
 // naming is how a document format spells field and parameter names.
 type naming struct {
 	pattern *regexp.Regexp
@@ -235,7 +249,7 @@ func namingOf(format string) naming {
 func (r *Revision) problemsIn(format string) []string {
 	names := namingOf(format)
 	var out []string
-	fail := func(format string, args ...any) { out = append(out, fmt.Sprintf(format, args...)) }
+	fail := func(message string, args ...any) { out = append(out, fmt.Sprintf(message, args...)) }
 	c := &r.Contract
 
 	if !slices.Contains(methods, c.Method) {

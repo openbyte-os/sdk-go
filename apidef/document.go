@@ -48,7 +48,7 @@ type Document struct {
 	// beside its latest form. Each change to the public operations, or to the
 	// app endpoints their mappings call, needs a higher one.
 	AppVersion string `json:"appVersion,omitempty"`
-	// BasePath is where an FormatAPI app mounts its endpoints: the platform
+	// BasePath is where a FormatAPI app mounts its endpoints: the platform
 	// calls an operation at BasePath followed by its path.
 	BasePath   string                `json:"basePath,omitempty"`
 	Operations map[string]*Operation `json:"operations"`
