@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -215,5 +216,25 @@ func TestANonJSONAnswerIsPassedOnAsWritten(t *testing.T) {
 	})
 	if err != nil || string(res.Body) != "paid in full\n" || res.Headers.Get("Content-Type") != "text/plain" || res.Headers.Get("X-Content-Type-Options") != "nosniff" {
 		t.Fatalf("%v: %q %v", err, res.Body, res.Headers)
+	}
+}
+
+func TestAForwardedFormKeepsEveryValueOfAField(t *testing.T) {
+	served, err := ParseServed([]byte(`{
+  "format": "openbyte.api/2", "appVersion": "2.0.0", "basePath": "/api",
+  "operations": {"tagOffer": {"method": "POST", "path": "/v1/tags",
+    "body": {"required": true, "contentType": "application/x-www-form-urlencoded", "type": "object", "fields": [
+      {"name": "tags", "type": "array", "items": {"type": "string"}, "required": true}]},
+    "responses": {"204": {}}}}
+}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, calls, err := forward(t, served.Document, "tagOffer", &Request{Body: []byte(`tags=a&tags=b`)}, func(*BackendCall) *BackendReply { return &BackendReply{Status: 204} })
+	if err != nil {
+		t.Fatal(err)
+	}
+	if form, _ := url.ParseQuery(string(calls[0].Body)); !slices.Equal(form["tags"], []string{"a", "b"}) {
+		t.Fatalf("the app received %s", calls[0].Body)
 	}
 }
