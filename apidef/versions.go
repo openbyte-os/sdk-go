@@ -10,21 +10,21 @@ import (
 	"github.com/openbyte-os/sdk-go/semver"
 )
 
-// FieldVersions makes the since of each field and parameter of served, the
-// latest form of an app version being pulled, agree with stored, the
-// document held, and lists each disagreement.
+// FieldVersions fills in the since of each field and parameter of served,
+// the latest form of app version being pulled, from stored, the document
+// held, and lists each since that breaks these rules:
+//   - a since stored is fixed; leaving it out keeps it;
+//   - a field new in served names version, or nothing, which gives it version;
+//   - a field of a new history (stored has no operations), or one stored
+//     without a since, may name any version up to version, which the latest
+//     form's validation holds it to.
 //
-// A since that stored holds is fixed: served may leave it out, which keeps
-// it, but not change it. A field new in served is introduced by version, so
-// it may name only that. Fields of a new history (stored has no operations),
-// and fields stored with no since, which predate versioned pulls, may name
-// any version up to version, which the latest form's validation holds them
-// to. Every field still without a since is given version.
+// Build metadata plays no part in version precedence, so a since is kept
+// without it.
 func FieldVersions(stored, served *Document, version string) []string {
-	held, known := storedVersions(stored)
+	first := firstSinces(stored)
 	newHistory := stored == nil || len(stored.Operations) == 0
-	// Build metadata does not order versions, so it names none.
-	version, _, _ = strings.Cut(version, "+")
+	version = withoutBuild(version)
 	var problems []string
 	for _, id := range served.OperationIDs() {
 		rev := served.Operations[id].Latest()
@@ -32,14 +32,15 @@ func FieldVersions(stored, served *Document, version string) []string {
 			continue
 		}
 		rev.eachSince(id, func(key string, since *string) {
-			was := held[key]
+			*since = withoutBuild(*since)
+			was, held := first[key]
+			mayBackdate := held || newHistory || version == ""
 			switch {
 			case *since == "":
 				*since = cmp.Or(was, version)
-			case was != "" && !sameVersion(*since, was):
+			case was != "" && compareVersions(*since, was) != 0:
 				problems = append(problems, fmt.Sprintf("%s: since %s, but it was introduced in %s, which is fixed once marked", key, *since, was))
-			case was != "" || known[key] || newHistory || version == "":
-			case !sameVersion(*since, version):
+			case !mayBackdate && compareVersions(*since, version) != 0:
 				problems = append(problems, fmt.Sprintf("%s: since %s, but it is new in %s: declare since=%s or leave it out", key, *since, version, version))
 			}
 		})
@@ -47,14 +48,19 @@ func FieldVersions(stored, served *Document, version string) []string {
 	return problems
 }
 
-func sameVersion(a, b string) bool { return semver.Parse(a).Compare(semver.Parse(b)) == 0 }
+func withoutBuild(version string) string {
+	version, _, _ = strings.Cut(version, "+")
+	return version
+}
 
-// storedVersions are the since of each field stored with one, and every field
-// stored at all, by eachSince's key.
-func storedVersions(stored *Document) (map[string]string, map[string]bool) {
-	held, known := map[string]string{}, map[string]bool{}
+func compareVersions(a, b string) int { return semver.Parse(a).Compare(semver.Parse(b)) }
+
+// firstSinces is the since of each field's first stored revision, by
+// eachSince's key: "" for a field stored without one.
+func firstSinces(stored *Document) map[string]string {
+	first := map[string]string{}
 	if stored == nil {
-		return held, known
+		return first
 	}
 	for id, op := range stored.Operations {
 		if op == nil {
@@ -62,14 +68,13 @@ func storedVersions(stored *Document) (map[string]string, map[string]bool) {
 		}
 		for _, rev := range op.Revisions {
 			rev.eachSince(id, func(key string, since *string) {
-				known[key] = true
-				if held[key] == "" {
-					held[key] = *since
+				if first[key] == "" {
+					first[key] = *since
 				}
 			})
 		}
 	}
-	return held, known
+	return first
 }
 
 // eachSince calls visit with the since of every parameter and field of the

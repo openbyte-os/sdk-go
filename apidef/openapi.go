@@ -129,10 +129,11 @@ type builder struct {
 	paged   bool // whether any operation returns a Page
 	// typeArrays writes nullable as a type array, as OpenAPI 3.1 does.
 	typeArrays bool
-	// releaseOf names the first release holding each field, by the key
-	// sinceKeys gives the fields of the revision being rendered. Only OpenAPI
-	// 3.1 shows field versions.
+	// releaseOf names the first release holding each field, by eachSince's
+	// key. Only OpenAPI 3.1 shows field versions, so only Compile sets it.
 	releaseOf map[string]string
+	// sinceKeys is eachSince's key for each since, by its address in the
+	// revision being rendered.
 	sinceKeys map[*string]string
 }
 

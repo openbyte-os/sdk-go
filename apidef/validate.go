@@ -174,7 +174,7 @@ func (d *Document) sinceProblems(id string, rev *Revision, latest bool) []string
 		case !latest:
 		case d.AppVersion == "":
 			out = append(out, fmt.Sprintf("%s: since %s is an app version, so the document needs its appVersion to compare it with", key, *since))
-		case semver.Parse(*since).Compare(semver.Parse(d.AppVersion)) > 0:
+		case compareVersions(*since, d.AppVersion) > 0:
 			out = append(out, fmt.Sprintf("%s: since %s is later than the app's version, %s", key, *since, d.AppVersion))
 		}
 	})

@@ -85,6 +85,9 @@ func TestAFieldVersionIsFixedOnceStored(t *testing.T) {
 		{name: "a new field is given the version pulled, without its build", version: "2.1.0+b7",
 			fields: `{"name": "id", "type": "id", "required": true}, {"name": "name", "type": "string"}, {"name": "region", "type": "string"}`,
 			want:   map[string]string{"getOffer path.id": "2.0.0", "model Offer.id": "2.0.0", "model Offer.name": "1.4.0", "model Offer.region": "2.1.0"}},
+		{name: "named with build metadata, it is kept without", version: "2.1.0+b7", idParam: `, "since": "2.0.0+b1"`,
+			fields: `{"name": "id", "type": "id", "required": true}, {"name": "name", "type": "string"}, {"name": "region", "type": "string", "since": "2.1.0+b7"}`,
+			want:   map[string]string{"getOffer path.id": "2.0.0", "model Offer.id": "2.0.0", "model Offer.name": "1.4.0", "model Offer.region": "2.1.0"}},
 		{name: "a new field may name the version pulled", version: "2.1.0",
 			fields: `{"name": "id", "type": "id", "required": true}, {"name": "name", "type": "string"}, {"name": "region", "type": "string", "since": "2.1.0"}`,
 			want:   map[string]string{"getOffer path.id": "2.0.0", "model Offer.id": "2.0.0", "model Offer.name": "1.4.0", "model Offer.region": "2.1.0"}},
@@ -132,6 +135,14 @@ func TestTheFirstStoredVersionHolds(t *testing.T) {
 	}
 }
 
+// An app that names no version leaves its fields' versions unchecked.
+func TestAnUnversionedPullLeavesSinceUnchecked(t *testing.T) {
+	served := versionedAPI(t, "2.1.0", "", `{"name": "id", "type": "id", "required": true}, {"name": "region", "type": "string", "since": "1.0.0"}`)
+	if problems := FieldVersions(markedAt(t), served, ""); problems != nil || sinces(served)["model Offer.region"] != "1.0.0" {
+		t.Errorf("%q: %v", problems, sinces(served))
+	}
+}
+
 // A field stored before any version named it may be dated by the app, up to
 // the version pulled, and is otherwise given that version.
 func TestAFieldStoredWithoutAVersionMayBeDated(t *testing.T) {
@@ -159,6 +170,9 @@ func TestAFieldVersionIsASemverVersionUpToTheApps(t *testing.T) {
 			t.Errorf("since %s: %v, want %s", since, err, want)
 		}
 	}
+}
+
+func TestAFieldVersionNeedsTheAppsVersion(t *testing.T) {
 	doc := versionedAPI(t, "2.0.0", `, "since": "2.0.0"`, `{"name": "id", "type": "id", "since": "1.0.0+b1"}`)
 	doc.AppVersion = ""
 	if err := doc.ValidateLatest(); err == nil || !strings.Contains(err.Error(), "needs its appVersion") {
