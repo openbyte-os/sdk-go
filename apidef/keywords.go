@@ -1,9 +1,12 @@
 package apidef
 
 import (
+	"encoding/json"
 	"fmt"
+	"math/big"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -74,7 +77,59 @@ func (c *Contract) defaultProblems(s *Schema) []string {
 	if len(k.problems) > 0 {
 		return []string{fmt.Sprintf("default %s does not meet its own schema: %s", s.Default, k.summary())}
 	}
+	if problem := declaredProblem(s, value); problem != "" {
+		return []string{fmt.Sprintf("default %s %s", s.Default, problem)}
+	}
 	return nil
+}
+
+// declaredProblem says how value breaks a keyword s declares that the gateway
+// does not enforce, or is empty.
+func declaredProblem(s *Schema, value any) string {
+	if number, ok := value.(json.Number); ok {
+		f, _ := number.Float64()
+		switch {
+		case s.ExclusiveMin != nil && f <= *s.ExclusiveMin:
+			return fmt.Sprintf("is not greater than %v", *s.ExclusiveMin)
+		case s.ExclusiveMax != nil && f >= *s.ExclusiveMax:
+			return fmt.Sprintf("is not less than %v", *s.ExclusiveMax)
+		case s.MultipleOf != nil && !multipleOf(number, *s.MultipleOf):
+			return fmt.Sprintf("is not a multiple of %v", *s.MultipleOf)
+		}
+	}
+	if list, ok := value.([]any); ok && s.Unique {
+		seen := map[string]bool{}
+		for _, item := range list {
+			key := itemKey(item)
+			if seen[key] {
+				return "repeats an item, and its items are unique"
+			}
+			seen[key] = true
+		}
+	}
+	return ""
+}
+
+// multipleOf reports whether number is an exact multiple of m.
+func multipleOf(number json.Number, m float64) bool {
+	value, ok := new(big.Rat).SetString(number.String())
+	divisor, okDivisor := new(big.Rat).SetString(strconv.FormatFloat(m, 'g', -1, 64))
+	if !ok || !okDivisor || divisor.Sign() == 0 {
+		return false
+	}
+	return value.Quo(value, divisor).IsInt()
+}
+
+// itemKey identifies a scalar item, so equal values share a key: numbers by
+// value, whatever their spelling.
+func itemKey(item any) string {
+	if number, ok := item.(json.Number); ok {
+		if value, ok := new(big.Rat).SetString(number.String()); ok {
+			return "n" + value.RatString()
+		}
+	}
+	raw, _ := json.Marshal(item)
+	return "j" + string(raw)
 }
 
 // keywords compares the keywords a value is declared with but the gateway

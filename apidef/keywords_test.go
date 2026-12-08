@@ -16,18 +16,22 @@ func keywordAPI(schema string) []byte {
 
 func TestAKeywordNoValueCanMeetIsRefused(t *testing.T) {
 	for schema, want := range map[string]string{
-		`"type": "string", "pattern": "a(b"`:                           `pattern "a(b" is not a regular expression`,
-		`"type": "string", "exclusiveMin": 1`:                          "exclusiveMin, exclusiveMax and multipleOf bound a number, not a string",
-		`"type": "integer", "min": 1, "exclusiveMin": 0`:               "takes min or exclusiveMin",
-		`"type": "integer", "max": 1, "exclusiveMax": 2`:               "takes min or exclusiveMin",
-		`"type": "integer", "exclusiveMin": 5, "exclusiveMax": 5`:      "no value is within its bounds",
-		`"type": "integer", "min": 5, "exclusiveMax": 5`:               "no value is within its bounds",
-		`"type": "integer", "min": 6, "max": 5`:                        "no value is within its bounds",
-		`"type": "number", "multipleOf": 0`:                            "multipleOf must be greater than 0",
-		`"type": "string", "unique": true`:                             "unique holds an array of scalars",
-		`"type": "array", "unique": true, "items": {"type": "object"}`: "unique holds an array of scalars",
-		`"type": "integer", "min": 1, "default": 0`:                    "default 0 does not meet its own schema",
-		`"type": "string", "default": 5`:                               "default 5 does not meet its own schema",
+		`"type": "string", "pattern": "a(b"`:                                                `pattern "a(b" is not a regular expression`,
+		`"type": "string", "exclusiveMin": 1`:                                               "exclusiveMin, exclusiveMax and multipleOf bound a number, not a string",
+		`"type": "integer", "min": 1, "exclusiveMin": 0`:                                    "takes min or exclusiveMin",
+		`"type": "integer", "max": 1, "exclusiveMax": 2`:                                    "takes min or exclusiveMin",
+		`"type": "integer", "exclusiveMin": 5, "exclusiveMax": 5`:                           "no value is within its bounds",
+		`"type": "integer", "min": 5, "exclusiveMax": 5`:                                    "no value is within its bounds",
+		`"type": "integer", "min": 6, "max": 5`:                                             "no value is within its bounds",
+		`"type": "number", "multipleOf": 0`:                                                 "multipleOf must be greater than 0",
+		`"type": "string", "unique": true`:                                                  "unique holds an array of scalars",
+		`"type": "array", "unique": true, "items": {"type": "object"}`:                      "unique holds an array of scalars",
+		`"type": "integer", "min": 1, "default": 0`:                                         "default 0 does not meet its own schema",
+		`"type": "string", "default": 5`:                                                    "default 5 does not meet its own schema",
+		`"type": "integer", "exclusiveMin": 1, "default": 1`:                                "default 1 is not greater than 1",
+		`"type": "number", "exclusiveMax": 1.5, "default": 1.5`:                             "default 1.5 is not less than 1.5",
+		`"type": "number", "multipleOf": 0.01, "default": 0.305`:                            "default 0.305 is not a multiple of 0.01",
+		`"type": "array", "unique": true, "items": {"type": "number"}, "default": [1, 1.0]`: "default [1,1.0] repeats an item",
 	} {
 		_, err := ParseServed(keywordAPI(schema))
 		if err == nil || !strings.Contains(err.Error(), "body.value: "+want) {
@@ -37,6 +41,8 @@ func TestAKeywordNoValueCanMeetIsRefused(t *testing.T) {
 	for _, schema := range []string{
 		`"type": "integer", "min": 5, "max": 5`,
 		`"type": "integer", "exclusiveMin": 0, "max": 10, "multipleOf": 5, "default": 5`,
+		`"type": "number", "multipleOf": 0.01, "default": 0.3`,
+		`"type": "array", "unique": true, "items": {"type": "string"}, "default": ["a", "b"]`,
 		`"type": "array", "unique": true, "items": {"type": "string"}`,
 	} {
 		if _, err := ParseServed(keywordAPI(schema)); err != nil {
