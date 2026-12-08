@@ -223,9 +223,12 @@ func TestARequestBodyFieldIsVersioned(t *testing.T) {
 
 func TestCompileShowsWhenEachFieldWasAdded(t *testing.T) {
 	doc := versionedAPI(t, "2.1.0", `, "since": "2.0.0", "description": "The offer."`,
-		`{"name": "id", "type": "id", "since": "2.0.0"}, {"name": "region", "type": "string", "since": "2.1.0", "nullable": true}`)
+		`{"name": "id", "type": "id", "since": "2.0.0"}, {"name": "region", "type": "string", "since": "2.1.0", "nullable": true}, {"name": "colour", "type": "string", "since": "2.1.0"}`)
 	cut := &Release{Version: "2026-03", Operations: versionedAPI(t, "2.0.0", `, "since": "2.0.0"`, `{"name": "id", "type": "id", "since": "2.0.0"}`).LatestRevisions()}
-	later := &Release{Version: "2026-04", Operations: doc.LatestRevisions()}
+	// A release takes in an additive change, so one field of 2.1.0 can reach
+	// a release before another.
+	later := &Release{Version: "2026-04", Operations: versionedAPI(t, "2.1.0", `, "since": "2.0.0"`,
+		`{"name": "id", "type": "id", "since": "2.0.0"}, {"name": "region", "type": "string", "since": "2.1.0", "nullable": true}`).LatestRevisions()}
 	raw, err := doc.Compile(CompileOptions{Title: "Catalog", Releases: []*Release{later, cut}})
 	if err != nil {
 		t.Fatal(err)
@@ -242,6 +245,8 @@ func TestCompileShowsWhenEachFieldWasAdded(t *testing.T) {
 	case at(t, offer, "properties", "region", "x-ob-since") != `{"release":"2026-04","version":"2.1.0"}`,
 		at(t, offer, "properties", "region", "description") != `"Added in 2.1.0."`:
 		t.Errorf("region: %s", at(t, offer, "properties", "region"))
+	case at(t, offer, "properties", "colour", "x-ob-since") != `{"release":null,"version":"2.1.0"}`:
+		t.Errorf("colour: %s", at(t, offer, "properties", "colour"))
 	case !strings.Contains(param, `"description":"The offer. Added in 2.0.0.","in":"path","name":"id","required":true,"schema":{"description":"The offer.","type":"string","x-openbyte-type":"id"},"x-ob-since":{"release":"2026-03","version":"2.0.0"}`):
 		t.Errorf("param: %s", param)
 	}

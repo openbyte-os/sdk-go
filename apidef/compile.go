@@ -74,9 +74,8 @@ func (d *Document) Compile(opts CompileOptions) ([]byte, error) {
 	return Compile(d.LatestRevisions(), opts)
 }
 
-// firstReleases maps each app version a field was introduced in to the first
-// release that holds a field of it. The fields of one version enter a release
-// together, as every change that adds one is dated the day it is marked.
+// firstReleases maps each field and parameter, by eachSince's key, to the
+// first release that holds it.
 func firstReleases(releases []*Release) map[string]string {
 	out := map[string]string{}
 	for _, r := range slices.SortedFunc(slices.Values(releases), func(a, b *Release) int { return strings.Compare(a.Version, b.Version) }) {
@@ -84,9 +83,9 @@ func firstReleases(releases []*Release) map[string]string {
 			if rev == nil {
 				continue
 			}
-			rev.eachSince(id, func(_ string, since *string) {
-				if _, found := out[*since]; !found && *since != "" {
-					out[*since] = r.Version
+			rev.eachSince(id, func(key string, _ *string) {
+				if _, found := out[key]; !found {
+					out[key] = r.Version
 				}
 			})
 		}
@@ -96,23 +95,25 @@ func firstReleases(releases []*Release) map[string]string {
 
 // introduced notes on a compiled property or parameter the app version that
 // introduced it, and the first release that holds it, null until one is cut.
-func (b *builder) introduced(out object, since string) object {
-	if since == "" || b.releaseOf == nil {
+func (b *builder) introduced(out object, since *string) object {
+	if *since == "" || b.releaseOf == nil {
 		return out
 	}
 	var release any
-	if name, ok := b.releaseOf[since]; ok {
+	if name, ok := b.releaseOf[b.sinceKeys[since]]; ok {
 		release = name
 	}
-	out["x-ob-since"] = object{"version": since, "release": release}
+	out["x-ob-since"] = object{"version": *since, "release": release}
 	description, _ := out["description"].(string)
-	out["description"] = strings.TrimSpace(description + " Added in " + since + ".")
+	out["description"] = strings.TrimSpace(description + " Added in " + *since + ".")
 	return out
 }
 
 // compiled renders one revision as OpenAPI 3.1. The app declares its own
 // limit and cursor, so a paginated operation gains no parameters.
 func (b *builder) compiled(id string, rev *Revision) object {
+	b.sinceKeys = map[*string]string{}
+	rev.eachSince(id, func(key string, since *string) { b.sinceKeys[since] = key })
 	op := b.describe(id, rev)
 	op["parameters"] = b.params(rev)
 	responses := object{}
