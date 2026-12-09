@@ -434,6 +434,10 @@ func TestParseServedReadsADocumentsPreamble(t *testing.T) {
 	if _, err := ParseServed([]byte(directed)); err == nil || !strings.Contains(err.Error(), "a served document has no YAML directives") {
 		t.Errorf("a directive: %v", err)
 	}
+	quoted := strings.Replace(servedThings, "  title: Things\n", "  title: \"Cat\n%dog\"\n", 1)
+	if _, err := ParseServed([]byte(quoted)); err != nil {
+		t.Errorf("a %% in a quoted string: %v", err)
+	}
 }
 
 // A deep schema of long names costs its locations, so one built to repeat

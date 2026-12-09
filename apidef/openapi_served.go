@@ -27,10 +27,6 @@ const BuiltKey = "x-ob-built"
 // shared response of the document itself.
 var internalRef = regexp.MustCompile(`^#/components/(schemas|responses)/[^/%]+$`)
 
-// directive is a YAML directive line, %YAML or %TAG, which yaml.v3 refuses
-// for any version but 1.1.
-var directive = regexp.MustCompile(`(?m)^%`)
-
 // maxKeyLength bounds a mapping key, far past any name an API declares:
 // every location under a key repeats it, so a longer one multiplies work.
 const maxKeyLength = 256
@@ -106,19 +102,28 @@ func IsOpenAPI(raw []byte) bool {
 		}
 		return json.Unmarshal(raw, &head) == nil && head.OpenAPI != ""
 	}
+	line, _ := firstLine(raw)
+	return bytes.HasPrefix(line, []byte("openapi:"))
+}
+
+// firstLine is a YAML document's first line of content, past a byte order
+// mark, blank lines, comments, directives and one --- marker, and whether a
+// directive (%YAML, %TAG) came before it.
+func firstLine(raw []byte) (line []byte, directive bool) {
 	started := false
 	for line := range bytes.Lines(bytes.TrimPrefix(raw, []byte("\uFEFF"))) {
 		trimmed := bytes.TrimSpace(line)
 		switch {
-		case len(trimmed) == 0 || trimmed[0] == '#', trimmed[0] == '%' && !started:
-			continue
+		case len(trimmed) == 0 || trimmed[0] == '#':
+		case trimmed[0] == '%' && !started:
+			directive = true
 		case bytes.Equal(trimmed, []byte("---")) && !started:
 			started = true
 		default:
-			return bytes.HasPrefix(line, []byte("openapi:"))
+			return line, directive
 		}
 	}
-	return false
+	return nil, directive
 }
 
 // ParseOpenAPI reads the one OpenAPI 3.1 document an app serves, every $ref
@@ -133,7 +138,8 @@ func parseOpenAPI(raw []byte) (*API, *Document, error) {
 	if len(raw) > MaxOpenAPISize {
 		return nil, nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxOpenAPISize>>10)
 	}
-	if directive.Match(raw) {
+	// yaml.v3 refuses any %YAML version but 1.1.
+	if _, directive := firstLine(raw); directive {
 		return nil, nil, errors.New("api definition: a served document has no YAML directives, such as %YAML; drop them")
 	}
 	var root yaml.Node
