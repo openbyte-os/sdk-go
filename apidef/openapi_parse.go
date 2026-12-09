@@ -56,12 +56,11 @@ type converter struct {
 	// pages are the models used as a page, which the definition writes in
 	// place.
 	pages map[string]bool
-	// variants are the models used as a oneOf's variant, each converted once
-	// however many oneOfs name it, and variantSizes the schemas each holds.
-	variants     map[string]*Schema
-	variantSizes map[string]int
-	// schemas counts the schemas the definition holds, each reuse of a
-	// variant counted in full, as it is served, up to maxSchemas.
+	// variants are the models used as a oneOf's variant, which the
+	// definition writes in place.
+	variants map[string]bool
+	// schemas counts the schemas converted, each variant once per use, as
+	// the definition serves it, up to maxSchemas.
 	schemas int
 }
 
@@ -174,7 +173,7 @@ func (c *converter) raw(at string, v any) json.RawMessage {
 // convertOpenAPI converts a served document. Each field and param is given
 // info.version as its since.
 func convertOpenAPI(doc map[string]any) (*API, error) {
-	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]*Schema{}, variantSizes: map[string]int{}}
+	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]bool{}}
 	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components")
 	info := c.object("#/info", doc["info"])
 	c.allowKeys("#/info", info, "title", "version", BuiltKey)
@@ -211,7 +210,7 @@ func (c *converter) keepServedModels(api *API) {
 		c.fail(where, "uses the platform's Error, which is only the content of a 4xx response")
 	}
 	for _, name := range slices.Sorted(maps.Keys(api.Models)) {
-		if _, ok := used[name]; !ok && name != platformErrorName && !c.pages[name] && c.variants[name] == nil {
+		if _, ok := used[name]; !ok && name != platformErrorName && !c.pages[name] && !c.variants[name] {
 			c.fail(componentSchemas+name, unusedModel, name)
 		}
 	}
@@ -738,19 +737,13 @@ func (c *converter) variant(at string, v any, refs []string) *Schema {
 	case model["oneOf"] != nil:
 		c.fail(at, "names %s, a oneOf; a variant is an object model", name)
 		return nil
-	case c.variants[name] != nil:
-		if !c.spend(at, c.variantSizes[name]) {
-			return nil
-		}
-		return c.variants[name]
 	case c.expanding[name]:
 		c.fail(at, "names %s, which contains itself through a oneOf; a variant cannot nest itself", name)
 		return nil
 	}
 	c.expanding[name] = true
 	defer delete(c.expanding, name)
-	before := c.schemas
+	c.variants[name] = true
 	variant := c.schema(componentSchemas+name, model)
-	c.variants[name], c.variantSizes[name] = &variant, c.schemas-before
 	return &variant
 }
