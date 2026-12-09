@@ -1,7 +1,6 @@
 package apidef
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -124,7 +123,7 @@ func (rev *Revision) forwarded(reply *BackendReply, enveloped bool) (*outcome, e
 		page := rev.Paginated && reply.Status == http.StatusOK
 		switch {
 		case enveloped:
-			data, cursor, err := opened(body, page)
+			data, cursor, err := unwrapped(body, page)
 			if err != nil {
 				return nil, err
 			}
@@ -172,9 +171,9 @@ func (rev *Revision) appError(reply *BackendReply, enveloped bool) error {
 	return upstream("the app answered %d, which names no error the contract declares", reply.Status)
 }
 
-// opened is the data of an app's enveloped answer and, for a page, its next
+// unwrapped is the data of an app's enveloped answer and, for a page, its next
 // cursor.
-func opened(body any, page bool) (data, cursor any, err error) {
+func unwrapped(body any, page bool) (data, cursor any, err error) {
 	answer, _ := body.(map[string]any)
 	meta, isMeta := answer["meta"].(map[string]any)
 	data, hasData := answer["data"]
@@ -211,25 +210,37 @@ func pageCursor(meta map[string]any) (string, bool) {
 // envelopedError is the declared error an enveloped app's failure names: one
 // of its status, by error.code.
 func (rev *Revision) envelopedError(reply *BackendReply) error {
-	var failure struct {
-		Error *struct {
-			Code string `json:"code"`
-			// Message is read only to refuse one that is not text.
-			Message *string `json:"message"`
-		} `json:"error"`
-		Meta map[string]any `json:"meta"`
-	}
-	decoder := json.NewDecoder(bytes.NewReader(reply.Body))
-	decoder.DisallowUnknownFields()
-	if decoder.Decode(&failure) != nil || failure.Error == nil || failure.Meta == nil || len(failure.Meta) != 0 {
+	code, ok := failureCode(reply.Body)
+	if !ok {
 		return upstream("the app's %d is not the platform error envelope {error: {code, message}, meta}", reply.Status)
 	}
 	for _, e := range rev.Errors {
-		if e.Status == reply.Status && e.Code == failure.Error.Code {
+		if e.Status == reply.Status && e.Code == code {
 			return declaredError(e, "")
 		}
 	}
-	return upstream("the app answered %d %s, which the contract does not declare", reply.Status, shown(failure.Error.Code))
+	return upstream("the app answered %d %s, which the contract does not declare", reply.Status, shown(code))
+}
+
+// failureCode is the error.code of a body that is exactly the platform error
+// envelope: {"error":{"code":…,"message":…},"meta":{}}, message optional.
+func failureCode(body []byte) (string, bool) {
+	var failure, detail, meta map[string]json.RawMessage
+	if json.Unmarshal(body, &failure) != nil || len(failure) != 2 ||
+		json.Unmarshal(failure["error"], &detail) != nil || json.Unmarshal(failure["meta"], &meta) != nil || meta == nil || len(meta) != 0 {
+		return "", false
+	}
+	var code string
+	var message *string
+	raw, hasMessage := detail["message"]
+	keys := 1
+	if hasMessage {
+		keys = 2
+	}
+	if json.Unmarshal(detail["code"], &code) != nil || len(detail) != keys || (hasMessage && json.Unmarshal(raw, &message) != nil) {
+		return "", false
+	}
+	return code, true
 }
 
 // envelope wraps a FormatAPI response body: data beside the platform's meta.

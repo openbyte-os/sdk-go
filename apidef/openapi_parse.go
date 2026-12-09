@@ -472,8 +472,7 @@ func (c *converter) content(at string, v any) *Schema {
 }
 
 // convertResponses splits an operation's responses into its successes and
-// its errors. A paginated operation's 200 is its page, written as the array
-// of items.
+// its errors.
 func (c *converter) convertResponses(at string, rs map[string]any, paginated bool) (map[string]*Response, []*ErrorCode) {
 	out := map[string]*Response{}
 	var errs []*ErrorCode
@@ -515,8 +514,8 @@ func (c *converter) response(at string, v any) (string, map[string]any) {
 	return componentResponses + name, c.object(componentResponses+name, c.responses[name])
 }
 
-// errorContent checks a 4xx response's content: none, or the platform's
-// Error, which is the body every failure has.
+// errorContent checks a 4xx response's content is the platform's
+// ErrorEnvelope.
 func (c *converter) errorContent(at string, v any) {
 	content, _ := v.(map[string]any)
 	media, _ := content["application/json"].(map[string]any)
@@ -529,8 +528,8 @@ func (c *converter) errorContent(at string, v any) {
 // payload is the data of a response whose content is the platform envelope:
 // data beside the platform's Meta, or for a page its items beside PageMeta.
 func (c *converter) payload(at string, content any, page bool) *Schema {
-	envelope := c.content(at, content)
-	if envelope == nil {
+	wrapper := c.content(at, content)
+	if wrapper == nil {
 		if page {
 			c.fail(at, "a paginated operation returns a page")
 		}
@@ -541,9 +540,9 @@ func (c *converter) payload(at string, content any, page bool) *Schema {
 	if page {
 		meta = componentSchemas + pageMetaName
 	}
-	data, metaField := envelope.Field("data"), envelope.Field("meta")
+	data, metaField := wrapper.Field("data"), wrapper.Field("meta")
 	switch {
-	case envelope.Type != TypeObject || len(envelope.Fields) != 2 || data == nil || metaField == nil || !data.Required || !metaField.Required:
+	case wrapper.Type != TypeObject || len(wrapper.Fields) != 2 || data == nil || metaField == nil || !data.Required || !metaField.Required:
 		c.fail(at, "a response's content is the platform envelope: an object of a required data and meta")
 	case metaField.Type != TypeRef || componentSchemas+metaField.Ref != meta:
 		c.fail(at+"/properties/meta", "this response's meta is {$ref: '%s'}", meta)

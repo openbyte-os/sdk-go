@@ -94,6 +94,13 @@ func TestAnEnvelopedFailureNamesItsDeclaredError(t *testing.T) {
 		{jsonReply(404, `{"error": {"code": "offer_not_found", "message": 7}, "meta": {}}`), CodeUpstreamError},
 		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": {}, "data": {}}`), CodeUpstreamError},
 		{jsonReply(404, `{"code": "offer_not_found"}`), CodeUpstreamError},
+		{jsonReply(404, `{"ERROR": {"code": "offer_not_found"}, "META": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"Code": "offer_not_found"}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": {}} {}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": null}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": null, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": null}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found", "message": null}, "meta": {}}`), "offer_not_found"},
 	} {
 		_, err := forwardEnveloped(t, "getOffer", &Request{Path: map[string]string{"id": "of_1"}}, c.reply)
 		public := PublicError(err)
