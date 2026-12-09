@@ -77,12 +77,7 @@ func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error)
 			return nil, fmt.Errorf("api definition: WASM transformer %s is named and not provided", name)
 		}
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
-			w.Header().Set("Allow", "GET, HEAD")
-			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
-			return
-		}
+	return getOnly(func(w http.ResponseWriter, r *http.Request) {
 		if name := r.URL.Query().Get(FileQuery); name != "" {
 			file, ok := transformers[name]
 			if !ok {
@@ -135,13 +130,20 @@ func openAPIHandler(raw []byte, built Date, files [][]byte) (http.Handler, error
 	if _, err := ParseOpenAPI(body); err != nil {
 		return nil, err
 	}
+	return getOnly(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(body)
+	}), nil
+}
+
+// getOnly serves h to GET and HEAD, and refuses any other method.
+func getOnly(h http.HandlerFunc) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		w.Header().Set("Content-Type", "application/yaml")
-		_, _ = w.Write(body)
-	}), nil
+		h(w, r)
+	})
 }

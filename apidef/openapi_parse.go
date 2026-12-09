@@ -42,8 +42,8 @@ var operationKeys = func() []string {
 	return keys
 }()
 
-// converter turns a bundled OpenAPI document, as JSON values, into the
-// openbyte.api/2 document, refusing what has no place in it.
+// converter turns a served OpenAPI document, as JSON values, into the API,
+// refusing what has no place in it.
 type converter struct {
 	models, responses map[string]any
 	// converted are the models converted, by name.
@@ -53,10 +53,32 @@ type converter struct {
 	// expanding are the variants whose fields are being copied in, which a
 	// variant within them may not name again.
 	expanding map[string]bool
-	// pages and variants are the models used as a page, or as a oneOf's
-	// variant, which the definition writes in place.
-	pages, variants map[string]bool
+	// pages are the models used as a page, which the definition writes in
+	// place.
+	pages map[string]bool
+	// variants are the models used as a oneOf's variant, each converted once
+	// however many oneOfs name it, and variantSizes the schemas each holds.
+	variants     map[string]*Schema
+	variantSizes map[string]int
+	// schemas counts the schemas the definition holds, each reuse of a
+	// variant counted in full, as it is served, up to maxSchemas.
+	schemas int
 }
+
+// spend counts n more schemas, and reports whether the definition is still
+// within maxSchemas; past it, it fails once.
+func (c *converter) spend(at string, n int) bool {
+	over := c.schemas > maxSchemas
+	c.schemas += n
+	if c.schemas > maxSchemas && !over {
+		c.fail(at, "the definition holds more than %d schemas", maxSchemas)
+	}
+	return c.schemas <= maxSchemas
+}
+
+// maxSchemas bounds the schemas one document converts to, well past what an
+// API declares, so a document built to multiply its work is refused.
+const maxSchemas = 10000
 
 func (c *converter) fail(at, format string, args ...any) {
 	c.errs = append(c.errs, fmt.Errorf("%s: %s", at, fmt.Sprintf(format, args...)))
@@ -68,8 +90,8 @@ func docsExtension(k string) bool {
 	return strings.HasPrefix(k, "x-") && !strings.HasPrefix(k, "x-ob-")
 }
 
-// allowKeys refuses each key of m that allowed doesn't name, apart from the docs'
-// OpenAPIExtensions.
+// allowKeys refuses each key of m that allowed doesn't name, apart from x-
+// keys for the docs.
 func (c *converter) allowKeys(at string, m map[string]any, allowed ...string) {
 	for _, k := range slices.Sorted(maps.Keys(m)) {
 		if !docsExtension(k) && !slices.Contains(allowed, k) {
@@ -149,10 +171,10 @@ func (c *converter) raw(at string, v any) json.RawMessage {
 	return raw
 }
 
-// convertOpenAPI converts a bundled document. Each field and param is given
+// convertOpenAPI converts a served document. Each field and param is given
 // info.version as its since.
 func convertOpenAPI(doc map[string]any) (*API, error) {
-	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]bool{}}
+	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]*Schema{}, variantSizes: map[string]int{}}
 	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components")
 	info := c.object("#/info", doc["info"])
 	c.allowKeys("#/info", info, "title", "version", BuiltKey)
@@ -189,7 +211,7 @@ func (c *converter) keepServedModels(api *API) {
 		c.fail(where, "uses the platform's Error, which is only the content of a 4xx response")
 	}
 	for _, name := range slices.Sorted(maps.Keys(api.Models)) {
-		if _, ok := used[name]; !ok && name != platformErrorName && !c.pages[name] && !c.variants[name] {
+		if _, ok := used[name]; !ok && name != platformErrorName && !c.pages[name] && c.variants[name] == nil {
 			c.fail(componentSchemas+name, unusedModel, name)
 		}
 	}
@@ -436,7 +458,7 @@ func (c *converter) errorContent(at string, v any) {
 	media, _ := content["application/json"].(map[string]any)
 	schema, _ := media["schema"].(map[string]any)
 	if len(content) != 1 || len(media) != 1 || len(schema) != 1 || schema["$ref"] != platformErrorRef {
-		c.fail(at, "a 4xx response's content is the platform's Error: {application/json: {schema: {$ref: %s%s}}}", platformFile, platformErrorRef)
+		c.fail(at, "a 4xx response's content is the platform's Error: {application/json: {schema: {$ref: '%s'}}}", platformErrorRef)
 	}
 }
 
@@ -451,8 +473,8 @@ func (c *converter) pageItems(at string, content any) *Schema {
 	if page.Type == TypeRef {
 		c.pages[page.Ref] = true
 		at = componentSchemas + page.Ref
+		// ref has refused a page that names no model.
 		if page = c.converted[page.Ref]; page == nil {
-			c.fail(at, "names no model")
 			return nil
 		}
 	}
@@ -490,6 +512,9 @@ func (c *converter) errorCodes(at, status, description string) []*ErrorCode {
 
 // schema converts a schema; fields are given the converter's since.
 func (c *converter) schema(at string, v any) Schema {
+	if !c.spend(at, 1) {
+		return Schema{}
+	}
 	m := c.object(at, v)
 	if _, ok := m["$ref"]; ok {
 		return c.ref(at, m)
@@ -713,13 +738,19 @@ func (c *converter) variant(at string, v any, refs []string) *Schema {
 	case model["oneOf"] != nil:
 		c.fail(at, "names %s, a oneOf; a variant is an object model", name)
 		return nil
+	case c.variants[name] != nil:
+		if !c.spend(at, c.variantSizes[name]) {
+			return nil
+		}
+		return c.variants[name]
 	case c.expanding[name]:
 		c.fail(at, "names %s, which contains itself through a oneOf; a variant cannot nest itself", name)
 		return nil
 	}
 	c.expanding[name] = true
-	c.variants[name] = true
 	defer delete(c.expanding, name)
+	before := c.schemas
 	variant := c.schema(componentSchemas+name, model)
+	c.variants[name], c.variantSizes[name] = &variant, c.schemas-before
 	return &variant
 }

@@ -19,24 +19,46 @@ var OpenAPIExtensions = []string{"x-ob-permissions", "x-ob-paginated"}
 // the app was built, which Handler adds.
 const BuiltKey = "x-ob-built"
 
-// platformFile is k4's file of the platform's shared schemas, as an app's
-// files name it.
-const platformFile = "platform.yaml"
-
 // internalRef is where a $ref in a served document may point: a model or a
 // shared response of the document itself.
 var internalRef = regexp.MustCompile(`^#/components/(schemas|responses)/[^/%]+$`)
+
+// statusKey is a key written as digits, as a response's status is.
+var statusKey = regexp.MustCompile(`^[0-9]+$`)
+
+// textOrStatus reports whether a key is text, or a status written as digits.
+// A << key is refused as a merge.
+func textOrStatus(k *yaml.Node) bool {
+	switch k.ShortTag() {
+	case "!!str", "!!merge":
+		return true
+	case "!!int":
+		return statusKey.MatchString(k.Value)
+	}
+	return false
+}
 
 var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
 
 func escapePointer(s string) string { return pointerEscaper.Replace(s) }
 
-// IsOpenAPI reports whether raw is an OpenAPI document, in YAML or JSON.
+// MaxOpenAPISize bounds a served OpenAPI document, far past a bundled API.
+const MaxOpenAPISize = 1 << 20
+
+// openAPIKey is the top-level openapi key of a YAML document.
+var openAPIKey = regexp.MustCompile(`(?m)^openapi:[ \t]*\S`)
+
+// IsOpenAPI reports whether raw is an OpenAPI document, in YAML or JSON. It
+// reads only the openapi key, so a reply that is something else costs no
+// YAML parse.
 func IsOpenAPI(raw []byte) bool {
-	var head struct {
-		OpenAPI string `yaml:"openapi"`
+	if json.Valid(raw) {
+		var head struct {
+			OpenAPI string `json:"openapi"`
+		}
+		return json.Unmarshal(raw, &head) == nil && head.OpenAPI != ""
 	}
-	return yaml.Unmarshal(raw, &head) == nil && head.OpenAPI != ""
+	return openAPIKey.Match(raw)
 }
 
 // ParseOpenAPI reads the one OpenAPI 3.1 document an app serves, every $ref
@@ -48,6 +70,9 @@ func ParseOpenAPI(raw []byte) (*API, error) {
 }
 
 func parseOpenAPI(raw []byte) (*API, *Document, error) {
+	if len(raw) > MaxOpenAPISize {
+		return nil, nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxOpenAPISize>>10)
+	}
 	var root yaml.Node
 	if err := yaml.Unmarshal(raw, &root); err != nil {
 		return nil, nil, fmt.Errorf("api definition: %w", err)
@@ -65,30 +90,38 @@ func parseOpenAPI(raw []byte) (*API, *Document, error) {
 	}
 	latest, err := LatestOf(api.Source())
 	if err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("api definition: %w", err)
 	}
 	return api, latest, nil
 }
 
 // checkServedYAML refuses what a served document must not hold: YAML
-// anchors, aliases and << merges, a key written twice, and a $ref to
-// anything but the document's own models and shared responses.
+// anchors, aliases, << merges and tags; a key that is neither text nor a
+// status, or is written twice; and a $ref to anything but the document's own
+// models and shared responses. Each is refused as written, before decoding
+// can read it otherwise.
 func checkServedYAML(n *yaml.Node) error {
+	const plainYAML = "a served document has no YAML anchors, aliases, << or tags"
 	var errs []error
 	var walk func(n *yaml.Node)
 	walk = func(n *yaml.Node) {
 		switch {
 		case n.Kind == yaml.AliasNode:
-			errs = append(errs, fmt.Errorf("api definition:%d: alias *%s: a served document has no YAML anchors, aliases or <<", n.Line, n.Value))
+			errs = append(errs, fmt.Errorf("api definition:%d: alias *%s: %s", n.Line, n.Value, plainYAML))
 		case n.Anchor != "":
-			errs = append(errs, fmt.Errorf("api definition:%d: anchor &%s: a served document has no YAML anchors, aliases or <<", n.Line, n.Anchor))
+			errs = append(errs, fmt.Errorf("api definition:%d: anchor &%s: %s", n.Line, n.Anchor, plainYAML))
 		case n.Tag == "!!merge":
-			errs = append(errs, fmt.Errorf("api definition:%d: <<: a served document has no YAML anchors, aliases or <<", n.Line))
+			errs = append(errs, fmt.Errorf("api definition:%d: <<: %s", n.Line, plainYAML))
+		case n.Style&yaml.TaggedStyle != 0:
+			errs = append(errs, fmt.Errorf("api definition:%d: tag %s: %s", n.Line, n.Tag, plainYAML))
 		}
 		if n.Kind == yaml.MappingNode {
 			seen := map[string]bool{}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k, v := n.Content[i], n.Content[i+1]
+				if !textOrStatus(k) {
+					errs = append(errs, fmt.Errorf("api definition:%d: key %s: a key is text, or a status written as digits", k.Line, k.Value))
+				}
 				if seen[k.Value] {
 					errs = append(errs, fmt.Errorf("api definition:%d: %s is written twice", k.Line, k.Value))
 				}
@@ -165,25 +198,27 @@ func withBuilt(raw []byte, built Date) ([]byte, error) {
 	if len(root.Content) != 1 {
 		return nil, errors.New("api definition: not a YAML document")
 	}
-	var info *yaml.Node
-	top := root.Content[0]
-	for i := 0; i+1 < len(top.Content); i += 2 {
-		if top.Content[i].Value == "info" {
-			info = top.Content[i+1]
-		}
-	}
+	info := mappingValue(root.Content[0], "info")
 	if info == nil || info.Kind != yaml.MappingNode {
 		return nil, errors.New("api definition: info is not a mapping")
 	}
-	for i := 0; i+1 < len(info.Content); i += 2 {
-		if info.Content[i].Value == BuiltKey {
-			return nil, fmt.Errorf("api definition: info.%s is the platform's", BuiltKey)
-		}
+	if mappingValue(info, BuiltKey) != nil {
+		return nil, fmt.Errorf("api definition: info.%s is the platform's", BuiltKey)
 	}
 	info.Content = append(info.Content,
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: BuiltKey},
 		&yaml.Node{Kind: yaml.ScalarNode, Tag: "!!str", Value: string(built)})
 	return MarshalYAML(&root)
+}
+
+// mappingValue is the value of key in the mapping m, or nil.
+func mappingValue(m *yaml.Node, key string) *yaml.Node {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return m.Content[i+1]
+		}
+	}
+	return nil
 }
 
 // MarshalYAML writes v as YAML indented by two spaces, as the API files are.
