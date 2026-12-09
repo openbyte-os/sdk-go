@@ -75,9 +75,42 @@ func (c *converter) spend(at string, n int) bool {
 	return c.values <= maxValues
 }
 
-// maxValues bounds the values a document is written out to. A document
-// costs its own values once; only a variant or shared response used again
-// costs more, so a document built to multiply its work is refused.
+// valueCost is what v costs the budget: one for each value it holds, and one
+// for each stringBytes of each string, keys included, as a long string is
+// copied or scanned on each use. It stops counting once past maxValues.
+func valueCost(v any) int {
+	cost := 0
+	var walk func(v any)
+	walk = func(v any) {
+		if cost > maxValues {
+			return
+		}
+		cost++
+		switch t := v.(type) {
+		case string:
+			cost += len(t) / stringBytes
+		case map[string]any:
+			for k, item := range t {
+				cost += len(k) / stringBytes
+				walk(item)
+			}
+		case []any:
+			for _, item := range t {
+				walk(item)
+			}
+		}
+	}
+	walk(v)
+	return cost
+}
+
+// stringBytes is the length of string that costs as much as a value.
+const stringBytes = 64
+
+// maxValues bounds the values a document is written out to, as valueCost
+// counts them. A document costs its own values once; only a variant or
+// shared response used again costs more, so a document built to multiply
+// its work is refused.
 const maxValues = 250000
 
 func (c *converter) fail(at, format string, args ...any) {
@@ -188,7 +221,7 @@ func convertOpenAPI(doc map[string]any) (*API, error) {
 		c.fail("#/info/"+BuiltKey, "is the day the app was built, YYYY-MM-DD")
 	}
 	c.since = api.AppVersion
-	if !c.spend("#", countValues(doc, maxValues)) {
+	if !c.spend("#", valueCost(doc)) {
 		return nil, errors.Join(c.errs...)
 	}
 	api.Models = c.convertModels(doc["components"])
@@ -448,7 +481,7 @@ func (c *converter) response(at string, v any) (string, map[string]any) {
 		c.fail(at+"/$ref", "names no shared response")
 		return at, nil
 	}
-	if !c.spend(at, countValues(c.responses[name], maxValues)) {
+	if !c.spend(at, valueCost(c.responses[name])) {
 		return at, nil
 	}
 	return componentResponses + name, c.object(componentResponses+name, c.responses[name])
@@ -753,7 +786,7 @@ func (c *converter) variant(at string, v any, listed map[string]bool) *Schema {
 	c.expanding[name] = true
 	defer delete(c.expanding, name)
 	c.variants[name] = true
-	if !c.spend(at, countValues(model, maxValues)) {
+	if !c.spend(at, valueCost(model)) {
 		return nil
 	}
 	variant := c.schema(componentSchemas+name, model)

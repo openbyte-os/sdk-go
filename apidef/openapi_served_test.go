@@ -259,3 +259,26 @@ func TestParseOpenAPIChecksAOneOfsModels(t *testing.T) {
 		}
 	}
 }
+
+// A long string costs by its length, so one carried by a variant or shared
+// response used many times over is refused too.
+func TestParseOpenAPIRefusesALongStringUsedManyTimes(t *testing.T) {
+	big := strings.Repeat("a", 400_000)
+	variant := strings.Replace(chainedVariants(5, 4), "        t: {type: string, enum: [m5]}\n", "        t: {type: string, enum: [m5]}\n        note: {type: string, default: "+big+"}\n", 1)
+	var paths strings.Builder
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&paths, "  /v1/things%d:\n    get:\n      operationId: getThing%d\n      tags: [things]\n      responses:\n        \"200\": {description: Done.}\n        \"404\": {$ref: \"#/components/responses/NotFound\"}\n", i, i)
+	}
+	response := strings.Replace(servedThings, "paths:\n", "paths:\n"+paths.String(), 1)
+	response = strings.Replace(response, "description: \"`thing_not_found`: There is no thing with that ID.\"", "description: \"`thing_not_found`: "+big+"\"", 1)
+	for name, doc := range map[string]string{"a long default in a variant": variant, "a long shared error line": response} {
+		start := time.Now()
+		_, err := ParseOpenAPI([]byte(doc))
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("%s took %v", name, elapsed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "the definition is too large") {
+			t.Errorf("%s: got %.200v", name, err)
+		}
+	}
+}
