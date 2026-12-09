@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -110,13 +111,18 @@ func TestParseOpenAPIRefuses(t *testing.T) {
 
 func TestIsOpenAPI(t *testing.T) {
 	for raw, want := range map[string]bool{
-		servedThings:                      true,
-		`{"openapi": "3.1.0"}`:            true,
-		`{"format": "openbyte.api/2"}`:    false,
-		"<!doctype html><title>x</title>": false,
-		"# a comment\n\nopenapi: 3.1.0\n": true,
-		"<pre>\nopenapi: 3.1.0\n</pre>\n": false,
-		"":                                false,
+		servedThings:                       true,
+		`{"openapi": "3.1.0"}`:             true,
+		`{"format": "openbyte.api/2"}`:     false,
+		"<!doctype html><title>x</title>":  false,
+		"# a comment\n\nopenapi: 3.1.0\n":  true,
+		"<pre>\nopenapi: 3.1.0\n</pre>\n":  false,
+		"":                                 false,
+		"---\nopenapi: 3.1.0\n":            true,
+		"---\n---\nopenapi: 3.1.0\n":       false,
+		"%YAML 1.2\n---\nopenapi: 3.1.0\n": true,
+		"\uFEFFopenapi: 3.1.0\n":           true,
+		"---\n%YAML 1.2\nopenapi: 3.1.0\n": false,
 	} {
 		if got := IsOpenAPI([]byte(raw)); got != want {
 			t.Errorf("IsOpenAPI(%.30q) = %v", raw, got)
@@ -328,7 +334,7 @@ func TestParseOpenAPIListsABoundedRefusal(t *testing.T) {
 	if _, err := ParseOpenAPI([]byte("- openapi: 3.1.0\n- info: {}\n")); err == nil || !strings.Contains(err.Error(), "not a YAML mapping") {
 		t.Errorf("a list: %v", err)
 	}
-	long := strings.Repeat("k", 1000)
+	long := strings.Repeat("k", 200)
 	_, err = ParseOpenAPI([]byte(servedThings + "x-pad:\n  " + long + ": 1\n  " + long + ": 2\n"))
 	if err == nil || !strings.Contains(err.Error(), "is written twice") || len(err.Error()) > 300 {
 		t.Errorf("a long key written twice: %.300v", err)
@@ -365,5 +371,64 @@ func TestParseOpenAPIChargesEachUseOfASharedErrorsLines(t *testing.T) {
 	}
 	if err == nil || !strings.Contains(err.Error(), "the definition is too large") {
 		t.Errorf("got %.200v", err)
+	}
+}
+
+// A long key is refused before its length is repeated under every location
+// below it.
+func TestParseOpenAPIRefusesALongKeyCheaply(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(servedThings)
+	b.WriteString("    ? L" + strings.Repeat("a", 300_000) + "\n    : type: object\n      properties:\n")
+	for i := 0; i < 14_000; i++ {
+		fmt.Fprintf(&b, "        p%d: {type: string}\n", i)
+	}
+	doc := b.String()
+	if len(doc) > MaxOpenAPISize {
+		t.Fatalf("%d bytes, over the cap", len(doc))
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	_, err := ParseOpenAPI([]byte(doc))
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "a key is at most 256 bytes") {
+		t.Errorf("got %.200v", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; elapsed > 500*time.Millisecond || allocated > 200<<20 {
+		t.Errorf("took %v and %d MB", elapsed, allocated>>20)
+	}
+}
+
+// A float is read as encoding/json writes it, so a whole one stays whole.
+func TestParseOpenAPIReadsFloatsAsJSONWritesThem(t *testing.T) {
+	doc := strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n        weight: {type: number, default: 1000000.0, maximum: 0.5e7}\n        ratio: {type: number, default: 0.5}\n", 1)
+	api, err := ParseOpenAPI([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	thing := api.Models["Thing"]
+	if weight := thing.Field("weight"); string(weight.Default) != "1000000" || *weight.Max != 5e6 {
+		t.Errorf("weight %s, max %v", weight.Default, *weight.Max)
+	}
+	if ratio := thing.Field("ratio"); string(ratio.Default) != "0.5" {
+		t.Errorf("ratio %s", ratio.Default)
+	}
+}
+
+// A document opening with a byte order mark and a --- marker is read as any
+// other; one with a YAML directive is refused as such.
+func TestParseOpenAPIReadsADocumentsPreamble(t *testing.T) {
+	served := "\uFEFF---\n" + servedThings
+	if !IsOpenAPI([]byte(served)) {
+		t.Fatal("not recognised")
+	}
+	if _, err := ParseServed([]byte(served)); err != nil {
+		t.Fatal(err)
+	}
+	directed := "%YAML 1.2\n---\n" + servedThings
+	if _, err := ParseServed([]byte(directed)); !IsOpenAPI([]byte(directed)) || err == nil || !strings.Contains(err.Error(), "a served document has no YAML directives") {
+		t.Errorf("a directive: %v", err)
 	}
 }

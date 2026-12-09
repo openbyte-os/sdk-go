@@ -27,6 +27,14 @@ const BuiltKey = "x-ob-built"
 // shared response of the document itself.
 var internalRef = regexp.MustCompile(`^#/components/(schemas|responses)/[^/%]+$`)
 
+// directive is a YAML directive line, %YAML or %TAG, which yaml.v3 refuses
+// for any version but 1.1.
+var directive = regexp.MustCompile(`(?m)^%`)
+
+// maxKeyLength bounds a mapping key, far past any name an API declares:
+// every location under a key repeats it, so a longer one multiplies work.
+const maxKeyLength = 256
+
 // statusKey is a key written as digits, as a response's status is.
 var statusKey = regexp.MustCompile(`^[1-9][0-9]*$`)
 
@@ -86,8 +94,10 @@ func cut(s string, most int) string {
 const MaxOpenAPISize = 1 << 20
 
 // IsOpenAPI reports whether raw is an OpenAPI document: JSON with an openapi
-// key, or YAML whose first line, past blank lines and comments, is its
-// openapi key. It reads no more than that, so a reply that is something else,
+// key, or YAML whose first line, past a byte order mark, blank lines,
+// comments, directives and one --- marker, is its openapi key. A directive
+// is then refused by ParseOpenAPI, so it reads as a bad document, not as no
+// document. It reads no more than that, so a reply that is something else,
 // such as an app's catch-all page, costs no YAML parse.
 func IsOpenAPI(raw []byte) bool {
 	if json.Valid(raw) {
@@ -96,12 +106,17 @@ func IsOpenAPI(raw []byte) bool {
 		}
 		return json.Unmarshal(raw, &head) == nil && head.OpenAPI != ""
 	}
-	for line := range bytes.Lines(raw) {
+	started := false
+	for line := range bytes.Lines(bytes.TrimPrefix(raw, []byte("\uFEFF"))) {
 		trimmed := bytes.TrimSpace(line)
-		if len(trimmed) == 0 || trimmed[0] == '#' {
-			continue
+		switch {
+		case len(trimmed) == 0 || trimmed[0] == '#':
+		case trimmed[0] == '%' && !started:
+		case string(trimmed) == "---" && !started:
+			started = true
+		default:
+			return bytes.HasPrefix(line, []byte("openapi:"))
 		}
-		return bytes.HasPrefix(line, []byte("openapi:"))
 	}
 	return false
 }
@@ -117,6 +132,9 @@ func ParseOpenAPI(raw []byte) (*API, error) {
 func parseOpenAPI(raw []byte) (*API, *Document, error) {
 	if len(raw) > MaxOpenAPISize {
 		return nil, nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxOpenAPISize>>10)
+	}
+	if directive.Match(raw) {
+		return nil, nil, errors.New("api definition: a served document has no YAML directives, such as %YAML; drop them")
 	}
 	var root yaml.Node
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
@@ -170,6 +188,9 @@ func checkServedYAML(n *yaml.Node) error {
 				k, v := n.Content[i], n.Content[i+1]
 				if !textOrStatus(k) {
 					errs.add(fmt.Errorf("api definition:%d: key %s: a key is text, or a status written as digits", k.Line, shown(k.Value)))
+				}
+				if len(k.Value) > maxKeyLength {
+					errs.add(fmt.Errorf("api definition:%d: key %s: a key is at most %d bytes", k.Line, shown(k.Value), maxKeyLength))
 				}
 				if seen[k.Value] {
 					errs.add(fmt.Errorf("api definition:%d: %s is written twice", k.Line, shown(k.Value)))
@@ -249,7 +270,8 @@ func scalarValue(n *yaml.Node) (any, error) {
 		if math.IsInf(t, 0) || math.IsNaN(t) {
 			return nil, fmt.Errorf("%d: %s is not a JSON number", n.Line, shown(n.Value))
 		}
-		return json.Number(strconv.FormatFloat(t, 'g', -1, 64)), nil
+		number, err := json.Marshal(t)
+		return json.Number(number), err
 	case time.Time:
 		if t.Equal(t.Truncate(24 * time.Hour)) {
 			return t.Format(time.DateOnly), nil
