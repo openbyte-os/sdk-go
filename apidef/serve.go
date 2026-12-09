@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"time"
@@ -59,6 +60,9 @@ const FileQuery = "file"
 // app.PathAPI. built is the app's build time, and files are the WASM
 // transformers the definition names.
 func Handler(raw []byte, built time.Time, files ...[]byte) (http.Handler, error) {
+	if IsOpenAPI(raw) {
+		return openAPIHandler(raw, DateOf(built), files)
+	}
 	doc, body, err := servedBody(raw, DateOf(built))
 	if err != nil {
 		return nil, err
@@ -116,4 +120,28 @@ func servedBody(raw []byte, built Date) (*Document, []byte, error) {
 	api.Built = built
 	body, err := json.Marshal(api)
 	return doc, body, err
+}
+
+// openAPIHandler serves an app's OpenAPI document as YAML, with the day it
+// was built.
+func openAPIHandler(raw []byte, built Date, files [][]byte) (http.Handler, error) {
+	if len(files) > 0 {
+		return nil, errors.New("api definition: an OpenAPI document names no transformer files")
+	}
+	body, err := withBuilt(raw, built)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := ParseOpenAPI(body); err != nil {
+		return nil, err
+	}
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			w.Header().Set("Allow", "GET, HEAD")
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		w.Header().Set("Content-Type", "application/yaml")
+		_, _ = w.Write(body)
+	}), nil
 }

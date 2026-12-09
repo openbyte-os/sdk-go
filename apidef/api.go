@@ -56,9 +56,16 @@ func (a *API) Source() *Source {
 	return src
 }
 
-// ParseServed decodes what an app serves at app.PathAPI, in either layout,
-// as the latest form the platform folds.
+// ParseServed decodes what an app serves at app.PathAPI, an OpenAPI
+// document or either JSON layout, as the latest form the platform folds.
 func ParseServed(raw []byte) (*Served, error) {
+	if IsOpenAPI(raw) {
+		api, doc, err := parseOpenAPI(raw)
+		if err != nil {
+			return nil, err
+		}
+		return &Served{Built: api.Built, Document: doc}, nil
+	}
 	format, err := formatOf(raw)
 	if err != nil {
 		return nil, err
