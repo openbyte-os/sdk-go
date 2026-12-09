@@ -2,7 +2,6 @@ package apidef
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"regexp"
@@ -49,7 +48,7 @@ type converter struct {
 	// converted are the models converted, by name.
 	converted map[string]*Schema
 	since     string
-	errs      []error
+	errs      problems
 	// expanding are the variants whose fields are being copied in, which a
 	// variant within them may not name again.
 	expanding map[string]bool
@@ -62,17 +61,46 @@ type converter struct {
 	// values counts the values the definition holds once its variants and
 	// shared responses are written out, each use in full, up to maxValues.
 	values int
+	// costs are each model's and shared response's valueCost, by $ref.
+	costs map[string]int
+	// depth is how deep the schema being converted nests.
+	depth int
+}
+
+// maxConvertDepth bounds how deep a schema nests, variants included, far
+// past any an API declares.
+const maxConvertDepth = 64
+
+// overBudget reports whether the budget is spent, so no more of the
+// definition is written out or counted.
+func (c *converter) overBudget() bool { return c.values > maxValues }
+
+// costOf is the valueCost of the model or shared response ref names.
+func (c *converter) costOf(ref string, v any) int {
+	cost, ok := c.costs[ref]
+	if !ok {
+		cost = valueCost(v)
+		c.costs[ref] = cost
+	}
+	return cost
 }
 
 // spend counts n more values, and reports whether the definition is still
 // within maxValues; past it, it fails once.
 func (c *converter) spend(at string, n int) bool {
-	over := c.values > maxValues
+	over := c.overBudget()
 	c.values += n
-	if c.values > maxValues && !over {
+	if c.overBudget() && !over {
 		c.fail(at, "the definition is too large: more than %d values once its variants and shared responses are written out", maxValues)
 	}
-	return c.values <= maxValues
+	return !c.overBudget()
+}
+
+// spendOn spends what one more use of the model or shared response ref
+// names costs. Once the budget is spent it counts nothing more, so a model
+// used many times is walked at most once.
+func (c *converter) spendOn(at, ref string, v any) bool {
+	return !c.overBudget() && c.spend(at, c.costOf(ref, v))
 }
 
 // valueCost is what v costs the budget: one for each value it holds, and one
@@ -114,7 +142,7 @@ const stringBytes = 64
 const maxValues = 250000
 
 func (c *converter) fail(at, format string, args ...any) {
-	c.errs = append(c.errs, fmt.Errorf("%s: %s", at, fmt.Sprintf(format, args...)))
+	c.errs.add(fmt.Errorf("%s: %s", shownAt(at), fmt.Sprintf(format, args...)))
 }
 
 // docsExtension reports whether k is an x- key for the docs alone, which the
@@ -207,7 +235,7 @@ func (c *converter) raw(at string, v any) json.RawMessage {
 // convertOpenAPI converts a served document. Each field and param is given
 // info.version as its since.
 func convertOpenAPI(doc map[string]any) (*API, error) {
-	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]bool{}}
+	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}}
 	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components")
 	info := c.object("#/info", doc["info"])
 	c.allowKeys("#/info", info, "title", "version", BuiltKey)
@@ -222,7 +250,7 @@ func convertOpenAPI(doc map[string]any) (*API, error) {
 	}
 	c.since = api.AppVersion
 	if !c.spend("#", valueCost(doc)) {
-		return nil, errors.Join(c.errs...)
+		return nil, c.errs.err()
 	}
 	api.Models = c.convertModels(doc["components"])
 	paths := c.object("#/paths", doc["paths"])
@@ -230,7 +258,7 @@ func convertOpenAPI(doc map[string]any) (*API, error) {
 		c.pathItem(api, p, c.object("#/paths/"+escapePointer(p), paths[p]))
 	}
 	c.keepServedModels(api)
-	if err := errors.Join(c.errs...); err != nil {
+	if err := c.errs.err(); err != nil {
 		return nil, err
 	}
 	return api, nil
@@ -481,7 +509,7 @@ func (c *converter) response(at string, v any) (string, map[string]any) {
 		c.fail(at+"/$ref", "names no shared response")
 		return at, nil
 	}
-	if !c.spend(at, valueCost(c.responses[name])) {
+	if !c.spendOn(at, componentResponses+name, c.responses[name]) {
 		return at, nil
 	}
 	return componentResponses + name, c.object(componentResponses+name, c.responses[name])
@@ -545,7 +573,7 @@ func (c *converter) errorCodes(at, status, description string) []*ErrorCode {
 	for _, line := range lines {
 		m := errorLine.FindStringSubmatch(line)
 		if m == nil {
-			c.fail(at+"/description", "list each error code on its own line, as `code`: when it is returned; %q is not one", line)
+			c.fail(at+"/description", "list each error code on its own line, as `code`: when it is returned; %q is not one", shown(line))
 			continue
 		}
 		out = append(out, &ErrorCode{Code: m[1], Status: code, Description: m[2]})
@@ -555,6 +583,14 @@ func (c *converter) errorCodes(at, status, description string) []*ErrorCode {
 
 // schema converts a schema; fields are given the converter's since.
 func (c *converter) schema(at string, v any) Schema {
+	c.depth++
+	defer func() { c.depth-- }()
+	if c.depth > maxConvertDepth {
+		if c.depth == maxConvertDepth+1 {
+			c.fail(at, "a schema nests more than %d deep", maxConvertDepth)
+		}
+		return Schema{}
+	}
 	m := c.object(at, v)
 	if _, ok := m["$ref"]; ok {
 		return c.ref(at, m)
@@ -678,11 +714,13 @@ func (c *converter) enumSchema(at string, values, described any, s *Schema) {
 	s.Type = TypeEnum
 	descriptions := c.object(at+"/x-enum-descriptions", orEmpty(described))
 	listed := c.texts(at+"/enum", values)
+	isListed := map[string]bool{}
 	for _, value := range listed {
+		isListed[value] = true
 		s.Enum = append(s.Enum, &EnumValue{Value: value, Description: c.text(at+"/x-enum-descriptions/"+escapePointer(value), descriptions[value])})
 	}
 	for _, value := range slices.Sorted(maps.Keys(descriptions)) {
-		if !slices.Contains(listed, value) {
+		if !isListed[value] {
 			c.fail(at+"/x-enum-descriptions/"+escapePointer(value), "describes no value of the enum")
 		}
 	}
@@ -707,15 +745,18 @@ func (c *converter) objectSchema(at string, m map[string]any, s *Schema) {
 		s.Items = &items
 		return
 	}
-	required := c.texts(at+"/required", m["required"])
-	for _, name := range required {
+	required := map[string]bool{}
+	for _, name := range c.texts(at+"/required", m["required"]) {
+		required[name] = true
+	}
+	for _, name := range slices.Sorted(maps.Keys(required)) {
 		if _, ok := properties[name]; !ok {
 			c.fail(at+"/required", "%s is not a property", name)
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
 		fieldAt := at + "/properties/" + escapePointer(name)
-		f := &Field{Name: name, Required: slices.Contains(required, name), Since: c.since}
+		f := &Field{Name: name, Required: required[name], Since: c.since}
 		f.Schema = c.schema(fieldAt, properties[name])
 		if f.Required && len(f.Default) > 0 {
 			c.fail(fieldAt, "a required field has no default; make it optional or drop the default")
@@ -760,7 +801,7 @@ func (c *converter) oneOfRefs(at string, v any) ([]string, map[string]bool) {
 		itemAt := fmt.Sprintf("%s/oneOf/%d", at, i)
 		ref, _ := c.object(itemAt, item)["$ref"].(string)
 		if ref != "" && listed[ref] {
-			c.fail(itemAt, "lists %q twice", ref)
+			c.fail(itemAt, "lists %q twice", shown(ref))
 		}
 		refs, listed[ref] = append(refs, ref), true
 	}
@@ -774,7 +815,7 @@ func (c *converter) variant(at string, v any, listed map[string]bool) *Schema {
 	model, isModel := c.models[name].(map[string]any)
 	switch {
 	case !found || !listed[ref] || !isModel:
-		c.fail(at, "names %q, which is not one of the oneOf's models", ref)
+		c.fail(at, "names %q, which is not one of the oneOf's models", shown(ref))
 		return nil
 	case model["oneOf"] != nil:
 		c.fail(at, "names %s, a oneOf; a variant is an object model", name)
@@ -786,7 +827,7 @@ func (c *converter) variant(at string, v any, listed map[string]bool) *Schema {
 	c.expanding[name] = true
 	defer delete(c.expanding, name)
 	c.variants[name] = true
-	if !c.spend(at, valueCost(model)) {
+	if !c.spendOn(at, componentSchemas+name, model) {
 		return nil
 	}
 	variant := c.schema(componentSchemas+name, model)

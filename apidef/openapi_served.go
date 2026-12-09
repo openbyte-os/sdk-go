@@ -5,7 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"math"
 	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -42,15 +46,49 @@ var pointerEscaper = strings.NewReplacer("~", "~0", "/", "~1")
 
 func escapePointer(s string) string { return pointerEscaper.Replace(s) }
 
+// problems collects a refusal's problems, up to maxProblems, as
+// FieldVersions lists its own.
+type problems struct {
+	errs []error
+	more int
+}
+
+func (p *problems) add(err error) {
+	if len(p.errs) < maxProblems {
+		p.errs = append(p.errs, err)
+		return
+	}
+	p.more++
+}
+
+func (p *problems) err() error {
+	errs := p.errs
+	if p.more > 0 {
+		errs = append(slices.Clone(errs), fmt.Errorf("and %d more", p.more))
+	}
+	return errors.Join(errs...)
+}
+
+// shown is a value as a problem quotes it, and shownAt where a problem is:
+// each cut short when longer than any an API declares.
+func shown(s string) string { return cut(s, 80) }
+
+func shownAt(s string) string { return cut(s, 300) }
+
+func cut(s string, most int) string {
+	if runes := []rune(s); len(runes) > most {
+		return string(runes[:most]) + "…"
+	}
+	return s
+}
+
 // MaxOpenAPISize bounds a served OpenAPI document, far past a bundled API.
 const MaxOpenAPISize = 1 << 20
 
-// openAPIKey is the top-level openapi key of a YAML document.
-var openAPIKey = regexp.MustCompile(`(?m)^openapi:[ \t]*\S`)
-
-// IsOpenAPI reports whether raw is an OpenAPI document, in YAML or JSON. It
-// reads only the openapi key, so a reply that is something else costs no
-// YAML parse.
+// IsOpenAPI reports whether raw is an OpenAPI document: JSON with an openapi
+// key, or YAML whose first line, past blank lines and comments, is its
+// openapi key. It reads no more than that, so a reply that is something else,
+// such as an app's catch-all page, costs no YAML parse.
 func IsOpenAPI(raw []byte) bool {
 	if json.Valid(raw) {
 		var head struct {
@@ -58,7 +96,14 @@ func IsOpenAPI(raw []byte) bool {
 		}
 		return json.Unmarshal(raw, &head) == nil && head.OpenAPI != ""
 	}
-	return openAPIKey.Match(raw)
+	for line := range bytes.Lines(raw) {
+		trimmed := bytes.TrimSpace(line)
+		if len(trimmed) == 0 || trimmed[0] == '#' {
+			continue
+		}
+		return bytes.HasPrefix(line, []byte("openapi:"))
+	}
+	return false
 }
 
 // ParseOpenAPI reads the one OpenAPI 3.1 document an app serves, every $ref
@@ -74,15 +119,19 @@ func parseOpenAPI(raw []byte) (*API, *Document, error) {
 		return nil, nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxOpenAPISize>>10)
 	}
 	var root yaml.Node
-	if err := yaml.Unmarshal(raw, &root); err != nil {
+	decoder := yaml.NewDecoder(bytes.NewReader(raw))
+	if err := decoder.Decode(&root); err != nil {
 		return nil, nil, fmt.Errorf("api definition: %w", err)
+	}
+	if err := decoder.Decode(new(yaml.Node)); !errors.Is(err, io.EOF) {
+		return nil, nil, errors.New("api definition: a served document is one YAML document")
 	}
 	if err := checkServedYAML(&root); err != nil {
 		return nil, nil, err
 	}
 	doc, err := jsonValues(&root)
 	if err != nil {
-		return nil, nil, fmt.Errorf("api definition: %w", err)
+		return nil, nil, fmt.Errorf("api definition:%w", err)
 	}
 	api, err := convertOpenAPI(doc)
 	if err != nil {
@@ -102,32 +151,32 @@ func parseOpenAPI(raw []byte) (*API, *Document, error) {
 // can read it otherwise.
 func checkServedYAML(n *yaml.Node) error {
 	const plainYAML = "a served document has no YAML anchors, aliases, << or tags"
-	var errs []error
+	var errs problems
 	var walk func(n *yaml.Node)
 	walk = func(n *yaml.Node) {
 		switch {
 		case n.Kind == yaml.AliasNode:
-			errs = append(errs, fmt.Errorf("api definition:%d: alias *%s: %s", n.Line, n.Value, plainYAML))
+			errs.add(fmt.Errorf("api definition:%d: alias *%s: %s", n.Line, shown(n.Value), plainYAML))
 		case n.Anchor != "":
-			errs = append(errs, fmt.Errorf("api definition:%d: anchor &%s: %s", n.Line, n.Anchor, plainYAML))
+			errs.add(fmt.Errorf("api definition:%d: anchor &%s: %s", n.Line, shown(n.Anchor), plainYAML))
 		case n.Tag == "!!merge":
-			errs = append(errs, fmt.Errorf("api definition:%d: <<: %s", n.Line, plainYAML))
+			errs.add(fmt.Errorf("api definition:%d: <<: %s", n.Line, plainYAML))
 		case n.Style&yaml.TaggedStyle != 0:
-			errs = append(errs, fmt.Errorf("api definition:%d: tag %s: %s", n.Line, n.Tag, plainYAML))
+			errs.add(fmt.Errorf("api definition:%d: tag %s: %s", n.Line, shown(n.Tag), plainYAML))
 		}
 		if n.Kind == yaml.MappingNode {
 			seen := map[string]bool{}
 			for i := 0; i+1 < len(n.Content); i += 2 {
 				k, v := n.Content[i], n.Content[i+1]
 				if !textOrStatus(k) {
-					errs = append(errs, fmt.Errorf("api definition:%d: key %s: a key is text, or a status written as digits", k.Line, k.Value))
+					errs.add(fmt.Errorf("api definition:%d: key %s: a key is text, or a status written as digits", k.Line, shown(k.Value)))
 				}
 				if seen[k.Value] {
-					errs = append(errs, fmt.Errorf("api definition:%d: %s is written twice", k.Line, k.Value))
+					errs.add(fmt.Errorf("api definition:%d: %s is written twice", k.Line, shown(k.Value)))
 				}
 				seen[k.Value] = true
 				if k.Value == "$ref" && (v.Kind != yaml.ScalarNode || !internalRef.MatchString(v.Value)) {
-					errs = append(errs, fmt.Errorf("api definition:%d: $ref %q is not the document's own: it points at #/components/schemas/<Name> or #/components/responses/<Name>", v.Line, v.Value))
+					errs.add(fmt.Errorf("api definition:%d: $ref %q is not the document's own: it points at #/components/schemas/<Name> or #/components/responses/<Name>", v.Line, shown(v.Value)))
 				}
 			}
 		}
@@ -136,57 +185,78 @@ func checkServedYAML(n *yaml.Node) error {
 		}
 	}
 	walk(n)
-	return errors.Join(errs...)
+	return errs.err()
 }
 
-// jsonValues decodes a YAML document as JSON values, numbers kept as
-// written, which is how the conversion reads it.
+// jsonValues reads a checked YAML document as JSON values, numbers as
+// json.Number, which is how the conversion reads it. It walks the node tree
+// itself: yaml's Decode compares each key of a mapping with every other,
+// which a document of many keys turns into quadratic work, and the check has
+// already refused a repeated key.
 func jsonValues(root *yaml.Node) (map[string]any, error) {
-	var v any
-	if err := root.Decode(&v); err != nil {
-		return nil, err
+	if len(root.Content) != 1 || root.Content[0].Kind != yaml.MappingNode {
+		return nil, fmt.Errorf("%d: not a YAML mapping", root.Line)
 	}
-	encoded, err := json.Marshal(asJSON(v))
+	v, err := nodeValue(root.Content[0])
 	if err != nil {
 		return nil, err
 	}
-	var doc map[string]any
-	decoder := json.NewDecoder(bytes.NewReader(encoded))
-	decoder.UseNumber()
-	if err := decoder.Decode(&doc); err != nil {
-		return nil, err
-	}
-	return doc, nil
+	return v.(map[string]any), nil
 }
 
-// asJSON turns a decoded YAML value into one JSON can encode: keys become
-// strings, so a status written as 200 keys its response, and a date is
-// written as YAML spelled it.
-func asJSON(v any) any {
+func nodeValue(n *yaml.Node) (any, error) {
+	switch n.Kind {
+	case yaml.MappingNode:
+		out := make(map[string]any, len(n.Content)/2)
+		for i := 0; i+1 < len(n.Content); i += 2 {
+			v, err := nodeValue(n.Content[i+1])
+			if err != nil {
+				return nil, err
+			}
+			out[n.Content[i].Value] = v
+		}
+		return out, nil
+	case yaml.SequenceNode:
+		out := make([]any, len(n.Content))
+		for i, item := range n.Content {
+			v, err := nodeValue(item)
+			if err != nil {
+				return nil, err
+			}
+			out[i] = v
+		}
+		return out, nil
+	}
+	return scalarValue(n)
+}
+
+// scalarValue is a scalar as YAML resolves it, as a JSON value: a number in
+// decimal, and a timestamp as a date when it has no time of day, else as
+// RFC 3339.
+func scalarValue(n *yaml.Node) (any, error) {
+	var v any
+	if err := n.Decode(&v); err != nil {
+		return nil, err
+	}
 	switch t := v.(type) {
-	case map[string]any:
-		for k, item := range t {
-			t[k] = asJSON(item)
+	case int:
+		return json.Number(strconv.Itoa(t)), nil
+	case int64:
+		return json.Number(strconv.FormatInt(t, 10)), nil
+	case uint64:
+		return json.Number(strconv.FormatUint(t, 10)), nil
+	case float64:
+		if math.IsInf(t, 0) || math.IsNaN(t) {
+			return nil, fmt.Errorf("%d: %s is not a JSON number", n.Line, shown(n.Value))
 		}
-		return t
-	case map[any]any:
-		out := make(map[string]any, len(t))
-		for k, item := range t {
-			out[fmt.Sprint(k)] = asJSON(item)
-		}
-		return out
-	case []any:
-		for i, item := range t {
-			t[i] = asJSON(item)
-		}
-		return t
+		return json.Number(strconv.FormatFloat(t, 'g', -1, 64)), nil
 	case time.Time:
 		if t.Equal(t.Truncate(24 * time.Hour)) {
-			return t.Format(time.DateOnly)
+			return t.Format(time.DateOnly), nil
 		}
-		return t.Format(time.RFC3339Nano)
+		return t.Format(time.RFC3339Nano), nil
 	}
-	return v
+	return v, nil
 }
 
 // withBuilt is a served OpenAPI document with info's BuiltKey set to built.
