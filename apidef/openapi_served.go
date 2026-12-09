@@ -24,7 +24,7 @@ const BuiltKey = "x-ob-built"
 var internalRef = regexp.MustCompile(`^#/components/(schemas|responses)/[^/%]+$`)
 
 // statusKey is a key written as digits, as a response's status is.
-var statusKey = regexp.MustCompile(`^[0-9]+$`)
+var statusKey = regexp.MustCompile(`^[1-9][0-9]*$`)
 
 // textOrStatus reports whether a key is text, or a status written as digits.
 // A << key is refused as a merge.

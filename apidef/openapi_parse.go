@@ -59,25 +59,26 @@ type converter struct {
 	// variants are the models used as a oneOf's variant, which the
 	// definition writes in place.
 	variants map[string]bool
-	// schemas counts the schemas converted, each variant once per use, as
-	// the definition serves it, up to maxSchemas.
-	schemas int
+	// values counts the values the definition holds once its variants and
+	// shared responses are written out, each use in full, up to maxValues.
+	values int
 }
 
-// spend counts n more schemas, and reports whether the definition is still
-// within maxSchemas; past it, it fails once.
+// spend counts n more values, and reports whether the definition is still
+// within maxValues; past it, it fails once.
 func (c *converter) spend(at string, n int) bool {
-	over := c.schemas > maxSchemas
-	c.schemas += n
-	if c.schemas > maxSchemas && !over {
-		c.fail(at, "the definition holds more than %d schemas", maxSchemas)
+	over := c.values > maxValues
+	c.values += n
+	if c.values > maxValues && !over {
+		c.fail(at, "the definition is too large: more than %d values once its variants and shared responses are written out", maxValues)
 	}
-	return c.schemas <= maxSchemas
+	return c.values <= maxValues
 }
 
-// maxSchemas bounds the schemas one document converts to, well past what an
-// API declares, so a document built to multiply its work is refused.
-const maxSchemas = 10000
+// maxValues bounds the values a document is written out to. A document
+// costs its own values once; only a variant or shared response used again
+// costs more, so a document built to multiply its work is refused.
+const maxValues = 250000
 
 func (c *converter) fail(at, format string, args ...any) {
 	c.errs = append(c.errs, fmt.Errorf("%s: %s", at, fmt.Sprintf(format, args...)))
@@ -187,6 +188,9 @@ func convertOpenAPI(doc map[string]any) (*API, error) {
 		c.fail("#/info/"+BuiltKey, "is the day the app was built, YYYY-MM-DD")
 	}
 	c.since = api.AppVersion
+	if !c.spend("#", countValues(doc, maxValues)) {
+		return nil, errors.Join(c.errs...)
+	}
 	api.Models = c.convertModels(doc["components"])
 	paths := c.object("#/paths", doc["paths"])
 	for _, p := range slices.Sorted(maps.Keys(paths)) {
@@ -444,6 +448,9 @@ func (c *converter) response(at string, v any) (string, map[string]any) {
 		c.fail(at+"/$ref", "names no shared response")
 		return at, nil
 	}
+	if !c.spend(at, countValues(c.responses[name], maxValues)) {
+		return at, nil
+	}
 	return componentResponses + name, c.object(componentResponses+name, c.responses[name])
 }
 
@@ -497,8 +504,12 @@ func (c *converter) errorCodes(at, status, description string) []*ErrorCode {
 	if err != nil || len(status) != 3 {
 		c.fail(at, "a 4xx response is keyed by its status")
 	}
+	lines := strings.Split(strings.TrimRight(description, "\n"), "\n")
+	if !c.spend(at, len(lines)) {
+		return nil
+	}
 	var out []*ErrorCode
-	for _, line := range strings.Split(strings.TrimRight(description, "\n"), "\n") {
+	for _, line := range lines {
 		m := errorLine.FindStringSubmatch(line)
 		if m == nil {
 			c.fail(at+"/description", "list each error code on its own line, as `code`: when it is returned; %q is not one", line)
@@ -511,9 +522,6 @@ func (c *converter) errorCodes(at, status, description string) []*ErrorCode {
 
 // schema converts a schema; fields are given the converter's since.
 func (c *converter) schema(at string, v any) Schema {
-	if !c.spend(at, 1) {
-		return Schema{}
-	}
 	m := c.object(at, v)
 	if _, ok := m["$ref"]; ok {
 		return c.ref(at, m)
@@ -696,11 +704,11 @@ func (c *converter) oneOf(at string, m map[string]any) Schema {
 	c.allowKeys(at+"/discriminator", d, "propertyName", "mapping")
 	s.Discriminator = c.text(at+"/discriminator/propertyName", d["propertyName"])
 	mapping := c.object(at+"/discriminator/mapping", orEmpty(d["mapping"]))
-	refs := c.oneOfRefs(at, m["oneOf"])
+	refs, listed := c.oneOfRefs(at, m["oneOf"])
 	var mapped []string
 	for _, value := range slices.Sorted(maps.Keys(mapping)) {
 		mapped = append(mapped, c.text(at+"/discriminator/mapping/"+escapePointer(value), mapping[value]))
-		if variant := c.variant(at+"/discriminator/mapping/"+escapePointer(value), mapping[value], refs); variant != nil {
+		if variant := c.variant(at+"/discriminator/mapping/"+escapePointer(value), mapping[value], listed); variant != nil {
 			s.Variants[value] = variant
 		}
 	}
@@ -712,26 +720,27 @@ func (c *converter) oneOf(at string, m map[string]any) Schema {
 }
 
 // oneOfRefs are the $refs a oneOf lists, each once.
-func (c *converter) oneOfRefs(at string, v any) []string {
+func (c *converter) oneOfRefs(at string, v any) ([]string, map[string]bool) {
 	var refs []string
+	listed := map[string]bool{}
 	for i, item := range c.list(at+"/oneOf", v) {
 		itemAt := fmt.Sprintf("%s/oneOf/%d", at, i)
 		ref, _ := c.object(itemAt, item)["$ref"].(string)
-		if ref != "" && slices.Contains(refs, ref) {
+		if ref != "" && listed[ref] {
 			c.fail(itemAt, "lists %q twice", ref)
 		}
-		refs = append(refs, ref)
+		refs, listed[ref] = append(refs, ref), true
 	}
-	return refs
+	return refs, listed
 }
 
 // variant is the object model a discriminator value maps to, among refs.
-func (c *converter) variant(at string, v any, refs []string) *Schema {
+func (c *converter) variant(at string, v any, listed map[string]bool) *Schema {
 	ref := c.text(at, v)
 	name, found := strings.CutPrefix(ref, componentSchemas)
 	model, isModel := c.models[name].(map[string]any)
 	switch {
-	case !found || !slices.Contains(refs, ref) || !isModel:
+	case !found || !listed[ref] || !isModel:
 		c.fail(at, "names %q, which is not one of the oneOf's models", ref)
 		return nil
 	case model["oneOf"] != nil:
@@ -744,6 +753,9 @@ func (c *converter) variant(at string, v any, refs []string) *Schema {
 	c.expanding[name] = true
 	defer delete(c.expanding, name)
 	c.variants[name] = true
+	if !c.spend(at, countValues(model, maxValues)) {
+		return nil
+	}
 	variant := c.schema(componentSchemas+name, model)
 	return &variant
 }

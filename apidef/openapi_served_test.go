@@ -71,23 +71,24 @@ func TestParseOpenAPIRefuses(t *testing.T) {
 		old, new, want string
 		once           bool
 	}{
-		"an anchor":                   {"    Thing:\n", "    Thing: &t\n", "anchor &t: a served document has no YAML anchors, aliases, << or tags", false},
-		"an alias":                    {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n    Base: &t {type: string}\n    Other: *t\n", "alias *t", false},
-		"a merge":                     {"        size: {type: integer, minimum: 1}\n", "        size: {<<: {type: integer}, minimum: 1}\n", "<<: a served document", false},
-		"a repeated key":              {"  title: Things\n", "  title: Things\n  title: Others\n", "title is written twice", false},
-		"a $ref elsewhere":            {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "things.yaml#/components/schemas/Thing"}`, `$ref "things.yaml#/components/schemas/Thing" is not the document's own`, false},
-		"a nested $ref":               {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Thing/properties/id"}`, "is not the document's own", false},
-		"an escaped $ref":             {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Th%69ng"}`, "is not the document's own", false},
-		"a bad build day":             {"  version: 1.2.0\n", "  version: 1.2.0\n  x-ob-built: soon\n", "#/info/x-ob-built: is the day the app was built", false},
-		"a limit that isn't a number": {"size: {type: integer, minimum: 1}", `size: {type: integer, minimum: "1"}`, "#/components/schemas/Thing/properties/size/minimum: must be a number", false},
-		"a missing shared response":   {`"404": {$ref: "#/components/responses/NotFound"}`, `"404": {$ref: "#/components/responses/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/404/$ref: names no shared response", true},
-		"a page that names no model":  {"paths:\n", "paths:\n  /v1/things:\n    get:\n      operationId: listThings\n      tags: [things]\n      x-ob-paginated: true\n      parameters:\n        - {name: limit, in: query, schema: {type: integer}}\n        - {name: cursor, in: query, schema: {type: string}}\n      responses:\n        \"200\":\n          description: A page.\n          content: {application/json: {schema: {$ref: \"#/components/schemas/ThingPage\"}}}\n", "#/paths/~1v1~1things/get/responses/200/content/application~1json/schema/$ref: names no model", false},
-		"a $ref to no model":          {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/200/content/application~1json/schema/$ref: names no model", false},
-		"a tag":                       {"  title: Things\n", "  title: !!str Things\n", "tag !!str: a served document has no YAML anchors, aliases, << or tags", false},
-		"a binary key":                {"      operationId: getThing\n", "      operationId: getThing\n      !!binary JHJlZg==: x\n", "tag !!binary", false},
-		"a status in hex":             {"        \"200\":\n", "        0xC8:\n", "key 0xC8: a key is text, or a status written as digits", false},
-		"a status written twice":      {"        \"200\":\n", "        200:\n          description: Again.\n        \"200\":\n", "200 is written twice", false},
-		"an unknown keyword":          {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1, allOf: [{type: integer}]}\n", "allOf is not supported here", false},
+		"an anchor":                    {"    Thing:\n", "    Thing: &t\n", "anchor &t: a served document has no YAML anchors, aliases, << or tags", false},
+		"an alias":                     {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n    Base: &t {type: string}\n    Other: *t\n", "alias *t", false},
+		"a merge":                      {"        size: {type: integer, minimum: 1}\n", "        size: {<<: {type: integer}, minimum: 1}\n", "<<: a served document", false},
+		"a repeated key":               {"  title: Things\n", "  title: Things\n  title: Others\n", "title is written twice", false},
+		"a $ref elsewhere":             {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "things.yaml#/components/schemas/Thing"}`, `$ref "things.yaml#/components/schemas/Thing" is not the document's own`, false},
+		"a nested $ref":                {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Thing/properties/id"}`, "is not the document's own", false},
+		"an escaped $ref":              {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Th%69ng"}`, "is not the document's own", false},
+		"a bad build day":              {"  version: 1.2.0\n", "  version: 1.2.0\n  x-ob-built: soon\n", "#/info/x-ob-built: is the day the app was built", false},
+		"a limit that isn't a number":  {"size: {type: integer, minimum: 1}", `size: {type: integer, minimum: "1"}`, "#/components/schemas/Thing/properties/size/minimum: must be a number", false},
+		"a missing shared response":    {`"404": {$ref: "#/components/responses/NotFound"}`, `"404": {$ref: "#/components/responses/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/404/$ref: names no shared response", true},
+		"a page that names no model":   {"paths:\n", "paths:\n  /v1/things:\n    get:\n      operationId: listThings\n      tags: [things]\n      x-ob-paginated: true\n      parameters:\n        - {name: limit, in: query, schema: {type: integer}}\n        - {name: cursor, in: query, schema: {type: string}}\n      responses:\n        \"200\":\n          description: A page.\n          content: {application/json: {schema: {$ref: \"#/components/schemas/ThingPage\"}}}\n", "#/paths/~1v1~1things/get/responses/200/content/application~1json/schema/$ref: names no model", false},
+		"a $ref to no model":           {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/200/content/application~1json/schema/$ref: names no model", false},
+		"a tag":                        {"  title: Things\n", "  title: !!str Things\n", "tag !!str: a served document has no YAML anchors, aliases, << or tags", false},
+		"a binary key":                 {"      operationId: getThing\n", "      operationId: getThing\n      !!binary JHJlZg==: x\n", "tag !!binary", false},
+		"a status in hex":              {"        \"200\":\n", "        0xC8:\n", "key 0xC8: a key is text, or a status written as digits", false},
+		"a status written twice":       {"        \"200\":\n", "        200:\n          description: Again.\n        \"200\":\n", "200 is written twice", false},
+		"a status with a leading zero": {"        \"200\":\n", "        0310:\n", "key 0310: a key is text, or a status written as digits", false},
+		"an unknown keyword":           {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1, allOf: [{type: integer}]}\n", "allOf is not supported here", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(servedThings, c.old) {
@@ -182,7 +183,7 @@ func TestParseOpenAPIRefusesADefinitionThatMultiplies(t *testing.T) {
 	if elapsed := time.Since(start); elapsed > time.Second {
 		t.Fatalf("took %v", elapsed)
 	}
-	if err == nil || !strings.Contains(err.Error(), "the definition holds more than 10000 schemas") || strings.Count(err.Error(), "more than 10000") != 1 {
+	if err == nil || !strings.Contains(err.Error(), "the definition is too large: more than 250000 values") || strings.Count(err.Error(), "more than 250000") != 1 {
 		t.Errorf("got %v", err)
 	}
 	if _, err := ParseOpenAPI([]byte(chainedVariants(2, 2))); err != nil {
@@ -199,5 +200,62 @@ func TestParseOpenAPIRefusesADocumentTooLargeToRead(t *testing.T) {
 	}
 	if _, err := ParseOpenAPI([]byte(huge)); err == nil || !strings.Contains(err.Error(), "an OpenAPI document is at most 1024 KiB") {
 		t.Errorf("got %v", err)
+	}
+}
+
+// A heavy variant used many times over, or a long shared error response
+// used by many operations, is refused as the chain of variants is.
+func TestParseOpenAPIRefusesAWrittenOutDefinitionTooLarge(t *testing.T) {
+	heavy := chainedVariants(5, 4)
+	heavy = strings.Replace(heavy, "        t: {type: string, enum: [m5]}\n", "        t: {type: string, enum: [m5]}\n        big: {type: string, enum: ["+strings.Repeat("a,", 3000)+"a]}\n", 1)
+	var ops strings.Builder
+	ops.WriteString(strings.Replace(servedThings, "  responses:\n    NotFound:\n      description: \"`thing_not_found`: There is no thing with that ID.\"\n",
+		"  responses:\n    NotFound:\n      description: |-\n"+strings.Repeat("        `thing_not_found`: Gone.\n", 2000), 1))
+	many := ops.String()
+	var paths strings.Builder
+	for i := 0; i < 500; i++ {
+		fmt.Fprintf(&paths, "  /v1/things%d:\n    get:\n      operationId: getThing%d\n      tags: [things]\n      responses:\n        \"200\": {description: Done.}\n        \"404\": {$ref: \"#/components/responses/NotFound\"}\n", i, i)
+	}
+	many = strings.Replace(many, "paths:\n", "paths:\n"+paths.String(), 1)
+	for name, doc := range map[string]string{"a heavy variant": heavy, "a long shared response": many} {
+		start := time.Now()
+		_, err := ParseOpenAPI([]byte(doc))
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("%s took %v", name, elapsed)
+		}
+		if err == nil || !strings.Contains(err.Error(), "the definition is too large") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestParseOpenAPIRefusesALargeDocumentOrSharedSuccess(t *testing.T) {
+	huge := strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n",
+		"        size: {type: integer, minimum: 1}\n        kind: {type: string, enum: ["+strings.Repeat("a,", maxValues)+"a]}\n", 1)
+	var paths strings.Builder
+	for i := 0; i < 300; i++ {
+		fmt.Fprintf(&paths, "  /v1/lists%d:\n    get:\n      operationId: getList%d\n      tags: [things]\n      responses:\n        \"200\": {$ref: \"#/components/responses/Big\"}\n", i, i)
+	}
+	shared := strings.Replace(servedThings, "paths:\n", "paths:\n"+paths.String(), 1)
+	shared = strings.Replace(shared, "  responses:\n    NotFound:\n", "  responses:\n    Big:\n      description: A list.\n      content:\n        application/json:\n          schema: {type: string, enum: ["+strings.Repeat("a,", 1000)+"a]}\n    NotFound:\n", 1)
+	for name, doc := range map[string]string{"a large document": huge, "a large shared success": shared} {
+		if _, err := ParseOpenAPI([]byte(doc)); err == nil || !strings.Contains(err.Error(), "the definition is too large") {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
+func TestParseOpenAPIChecksAOneOfsModels(t *testing.T) {
+	shape := "    Shape:\n      oneOf: [{$ref: \"#/components/schemas/Thing\"}, %s]\n      discriminator: {propertyName: id, mapping: {a: \"#/components/schemas/Thing\", b: %s}}\n"
+	user := "        size: {type: integer, minimum: 1}\n        shape: {$ref: \"#/components/schemas/Shape\"}\n"
+	for name, c := range map[string]struct{ second, mapped, want string }{
+		"a model listed twice":        {`{$ref: "#/components/schemas/Thing"}`, `"#/components/schemas/Thing"`, `lists "#/components/schemas/Thing" twice`},
+		"a mapping outside the oneOf": {`{$ref: "#/components/schemas/Error"}`, `"#/components/schemas/Other"`, `names "#/components/schemas/Other", which is not one of the oneOf's models`},
+	} {
+		doc := strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", user, 1)
+		doc = strings.Replace(doc, "    Error:\n", fmt.Sprintf(shape, c.second, c.mapped)+"    Other: {type: object, properties: {id: {type: string}}}\n    Error:\n", 1)
+		if _, err := ParseOpenAPI([]byte(doc)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v", name, err)
+		}
 	}
 }
