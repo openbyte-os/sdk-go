@@ -49,6 +49,10 @@ type Served struct {
 	// Built is the day the app was built, shown to its owners. The app's
 	// version is the Document's AppVersion.
 	Built Date `json:"built"`
+	// Enveloped is set for an app that writes the platform envelope itself,
+	// as an app serving OpenAPI does; the gateway then serves it with the
+	// Enveloped option.
+	Enveloped bool `json:"enveloped,omitempty"`
 	*Document
 }
 

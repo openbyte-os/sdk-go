@@ -64,7 +64,7 @@ func ParseServed(raw []byte) (*Served, error) {
 		if err != nil {
 			return nil, err
 		}
-		return &Served{Built: api.Built, Document: doc}, nil
+		return &Served{Built: api.Built, Enveloped: true, Document: doc}, nil
 	}
 	format, err := formatOf(raw)
 	if err != nil {

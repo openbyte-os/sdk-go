@@ -1,6 +1,7 @@
 package apidef
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/url"
@@ -15,6 +16,9 @@ type options struct {
 	// forward is set for a FormatAPI operation, whose revisions with no
 	// mapping are the app's own endpoint, called at forward.basePath.
 	forward *forwarding
+	// enveloped is set for an app that writes the platform envelope itself:
+	// {data, meta} for an answer and {error, meta} for a failure.
+	enveloped bool
 }
 
 type forwarding struct{ basePath string }
@@ -24,6 +28,12 @@ type forwarding struct{ basePath string }
 // response is wrapped in the platform envelope.
 func Forward(basePath string) Option {
 	return func(o *options) { o.forward = &forwarding{basePath: basePath} }
+}
+
+// Enveloped serves an app that writes the platform envelope itself: the
+// gateway checks the envelope, then serves its data in its own.
+func Enveloped() Option {
+	return func(o *options) { o.enveloped = true }
 }
 
 func optionsOf(opts []Option) options {
@@ -84,9 +94,9 @@ func (x *execution) forwardCall(rev *Revision, roots map[string]any) (*outcome, 
 		return nil, err
 	}
 	if reply.Status >= 400 {
-		return nil, rev.appError(reply)
+		return nil, rev.appError(reply, x.enveloped)
 	}
-	return rev.forwarded(reply)
+	return rev.forwarded(reply, x.enveloped)
 }
 
 func listOf(value any) []any {
@@ -97,7 +107,7 @@ func listOf(value any) []any {
 }
 
 // forwarded checks the app's answer against the declared response.
-func (rev *Revision) forwarded(reply *BackendReply) (*outcome, error) {
+func (rev *Revision) forwarded(reply *BackendReply, enveloped bool) (*outcome, error) {
 	declared := rev.Responses[strconv.Itoa(reply.Status)]
 	if declared == nil {
 		return nil, upstream("the app answered %d, which the contract does not declare", reply.Status)
@@ -111,10 +121,22 @@ func (rev *Revision) forwarded(reply *BackendReply) (*outcome, error) {
 		if err := json.Unmarshal(reply.Body, &body); err != nil {
 			return nil, upstream("the app's answer is not JSON: %v", err)
 		}
-		built["body"] = body
-		if rev.Paginated && reply.Status == http.StatusOK {
-			page, _ := body.(map[string]any)
-			built["body"], built["nextCursor"] = page["items"], page["next_cursor"]
+		page := rev.Paginated && reply.Status == http.StatusOK
+		switch {
+		case enveloped:
+			data, cursor, err := opened(body, page)
+			if err != nil {
+				return nil, err
+			}
+			built["body"] = data
+			if page {
+				built["nextCursor"] = cursor
+			}
+		case page:
+			list, _ := body.(map[string]any)
+			built["body"], built["nextCursor"] = list["items"], list["next_cursor"]
+		default:
+			built["body"] = body
 		}
 	}
 	return rev.outcome(reply.Status, built)
@@ -122,7 +144,10 @@ func (rev *Revision) forwarded(reply *BackendReply) (*outcome, error) {
 
 // appError is the declared error an app's failure stands for: the one its
 // status declares, or, where several share it, the one its body names.
-func (rev *Revision) appError(reply *BackendReply) error {
+func (rev *Revision) appError(reply *BackendReply, enveloped bool) error {
+	if enveloped {
+		return rev.envelopedError(reply)
+	}
 	var candidates []*ErrorCode
 	for _, e := range rev.Errors {
 		if e.Status == reply.Status {
@@ -145,6 +170,66 @@ func (rev *Revision) appError(reply *BackendReply) error {
 		}
 	}
 	return upstream("the app answered %d, which names no error the contract declares", reply.Status)
+}
+
+// opened is the data of an app's enveloped answer and, for a page, its next
+// cursor.
+func opened(body any, page bool) (data, cursor any, err error) {
+	answer, _ := body.(map[string]any)
+	meta, isMeta := answer["meta"].(map[string]any)
+	data, hasData := answer["data"]
+	switch {
+	case len(answer) != 2 || !hasData || !isMeta:
+		return nil, nil, upstream("the app's answer is not the platform envelope {data, meta}")
+	case !page && len(meta) != 0:
+		return nil, nil, upstream("the app's answer has meta, which only a page has")
+	case !page:
+		return data, nil, nil
+	}
+	if cursor, ok := pageCursor(meta); ok {
+		return data, cursor, nil
+	}
+	return nil, nil, upstream("the app's page meta is not {has_more, next_cursor}, with has_more true just when next_cursor is set")
+}
+
+// pageCursor is a page's next cursor, "" for the last page, when meta is a
+// page's.
+func pageCursor(meta map[string]any) (string, bool) {
+	for key := range meta {
+		if key != "has_more" && key != "next_cursor" {
+			return "", false
+		}
+	}
+	hasMore, isBool := meta["has_more"].(bool)
+	cursor, isText := meta["next_cursor"].(string)
+	if !isBool || (!isText && meta["next_cursor"] != nil) {
+		return "", false
+	}
+	return cursor, hasMore == (cursor != "")
+}
+
+// envelopedError is the declared error an enveloped app's failure names: one
+// of its status, by error.code.
+func (rev *Revision) envelopedError(reply *BackendReply) error {
+	var failure struct {
+		Error *struct {
+			Code string `json:"code"`
+			// Message is read only to refuse one that is not text.
+			Message *string `json:"message"`
+		} `json:"error"`
+		Meta map[string]any `json:"meta"`
+	}
+	decoder := json.NewDecoder(bytes.NewReader(reply.Body))
+	decoder.DisallowUnknownFields()
+	if decoder.Decode(&failure) != nil || failure.Error == nil || failure.Meta == nil || len(failure.Meta) != 0 {
+		return upstream("the app's %d is not the platform error envelope {error: {code, message}, meta}", reply.Status)
+	}
+	for _, e := range rev.Errors {
+		if e.Status == reply.Status && e.Code == failure.Error.Code {
+			return declaredError(e, "")
+		}
+	}
+	return upstream("the app answered %d %s, which the contract does not declare", reply.Status, shown(failure.Error.Code))
 }
 
 // envelope wraps a FormatAPI response body: data beside the platform's meta.

@@ -1,0 +1,107 @@
+package apidef
+
+import (
+	"context"
+	"net/url"
+	"strings"
+	"testing"
+)
+
+func forwardEnveloped(t *testing.T, id string, in *Request, reply *BackendReply) (*Result, error) {
+	t.Helper()
+	doc := catalogAPI(t)
+	op := doc.Operations[id]
+	in.Context.TraceID = "tr_1"
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply { return reply }}
+	return Execute(context.Background(), op, op.Latest(), in, backend, nil, Forward(doc.BasePath), Enveloped())
+}
+
+func TestAnEnvelopedAnswerIsServedInTheGatewaysEnvelope(t *testing.T) {
+	list := &Request{Query: url.Values{"status": {"live"}}}
+	get := &Request{Path: map[string]string{"id": "of_1"}}
+	for _, c := range []struct {
+		id    string
+		in    *Request
+		reply string
+		want  string
+	}{
+		{"getOffer", get, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`,
+			`{"data":{"display_name":"Spring","id":"of_1"},"meta":{"trace_id":"tr_1"}}`},
+		{"listOffers", list, `{"data": [{"id": "of_1", "display_name": "Spring"}], "meta": {"has_more": true, "next_cursor": "c2"}}`,
+			`{"data":[{"display_name":"Spring","id":"of_1"}],"meta":{"has_more":true,"next_cursor":"c2","trace_id":"tr_1"}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": false, "next_cursor": null}}`,
+			`{"data":[],"meta":{"has_more":false,"next_cursor":null,"trace_id":"tr_1"}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": false}}`,
+			`{"data":[],"meta":{"has_more":false,"next_cursor":null,"trace_id":"tr_1"}}`},
+	} {
+		res, err := forwardEnveloped(t, c.id, c.in, jsonReply(200, c.reply))
+		if err != nil || string(res.Body) != c.want {
+			t.Errorf("%s %s: %v %s", c.id, c.reply, err, res.Body)
+		}
+	}
+	res, err := forwardEnveloped(t, "createOffer", &Request{Body: []byte(`{"display_name": "Spring"}`)}, &BackendReply{Status: 204})
+	if err != nil || res.Status != 204 || len(res.Body) != 0 {
+		t.Errorf("a 204: %v %s", err, res.Body)
+	}
+}
+
+func TestAnAnswerOutsideTheEnvelopeIsTheAppsFault(t *testing.T) {
+	list := &Request{Query: url.Values{"status": {"live"}}}
+	get := &Request{Path: map[string]string{"id": "of_1"}}
+	for _, c := range []struct {
+		id    string
+		in    *Request
+		reply string
+	}{
+		{"getOffer", get, `{"id": "of_1", "display_name": "Spring"}`},
+		{"getOffer", get, `{"data": {"id": "of_1", "display_name": "Spring"}}`},
+		{"getOffer", get, `{"payload": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`},
+		{"getOffer", get, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": null}`},
+		{"getOffer", get, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}, "more": 1}`},
+		{"getOffer", get, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {"trace_id": "x"}}`},
+		{"getOffer", get, `{"data": {"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}, "meta": {}}`},
+		{"listOffers", list, `{"items": [], "next_cursor": null}`},
+		{"listOffers", list, `{"data": [], "meta": {}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": true}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": false, "next_cursor": "c2"}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": true, "next_cursor": 2}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": false, "next_cursor": 2}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": "yes", "next_cursor": "c2"}}`},
+		{"listOffers", list, `{"data": [], "meta": {"has_more": false, "total": 0}}`},
+		{"listOffers", list, `{"data": {}, "meta": {"has_more": false}}`},
+	} {
+		_, err := forwardEnveloped(t, c.id, c.in, jsonReply(200, c.reply))
+		if err == nil || PublicError(err).Code != CodeUpstreamError {
+			t.Errorf("%s %s: %v", c.id, c.reply, err)
+		}
+	}
+}
+
+func TestAnEnvelopedFailureNamesItsDeclaredError(t *testing.T) {
+	for _, c := range []struct {
+		reply *BackendReply
+		code  string
+	}{
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": {}}`), "offer_not_found"},
+		{jsonReply(409, `{"error": {"code": "offer_expired", "message": "row 7 of t_offers"}, "meta": {}}`), "offer_expired"},
+		{jsonReply(409, `{"error": {"code": "offer_locked", "message": "locked"}, "meta": {}}`), "offer_locked"},
+		{&BackendReply{Status: 404}, CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_expired"}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(409, `{"error": {"code": "offer_gone"}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": {"trace_id": "x"}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found", "type": "x"}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found", "message": 7}, "meta": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"error": {"code": "offer_not_found"}, "meta": {}, "data": {}}`), CodeUpstreamError},
+		{jsonReply(404, `{"code": "offer_not_found"}`), CodeUpstreamError},
+	} {
+		_, err := forwardEnveloped(t, "getOffer", &Request{Path: map[string]string{"id": "of_1"}}, c.reply)
+		public := PublicError(err)
+		if err == nil || public.Code != c.code {
+			t.Errorf("app %d %s: %s, want %s", c.reply.Status, c.reply.Body, public.Code, c.code)
+		}
+		if strings.Contains(public.Message, "row 7") || strings.Contains(public.Message, "locked") {
+			t.Errorf("the app's message reached the caller: %q", public.Message)
+		}
+	}
+}

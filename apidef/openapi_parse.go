@@ -27,10 +27,14 @@ const (
 	componentSchemas     = componentSchemasAt + "/"
 	componentResponsesAt = "#/components/responses"
 	componentResponses   = componentResponsesAt + "/"
-	// platformErrorName is platform.yaml's Error model.
-	platformErrorName = "Error"
-	platformErrorRef  = componentSchemas + platformErrorName
+	// The envelope's models, from platform.yaml.
+	metaName          = "Meta"
+	pageMetaName      = "PageMeta"
+	errorEnvelopeName = "ErrorEnvelope"
 )
+
+// platformModels are the envelope's models, which only the envelope holds.
+var platformModels = []string{metaName, pageMetaName, errorEnvelopeName}
 
 // operationKeys are the keys of a path item that hold its operations.
 var operationKeys = func() []string {
@@ -52,9 +56,6 @@ type converter struct {
 	// expanding are the variants whose fields are being copied in, which a
 	// variant within them may not name again.
 	expanding map[string]bool
-	// pages are the models used as a page, which the definition writes in
-	// place.
-	pages map[string]bool
 	// variants are the models used as a oneOf's variant, which the
 	// definition writes in place.
 	variants map[string]bool
@@ -235,7 +236,7 @@ func (c *converter) raw(at string, v any) json.RawMessage {
 // convertOpenAPI converts a served document. Each field and param is given
 // info.version as its since.
 func convertOpenAPI(doc map[string]any) (*API, error) {
-	c := &converter{expanding: map[string]bool{}, pages: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}}
+	c := &converter{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}}
 	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components")
 	info := c.object("#/info", doc["info"])
 	c.allowKeys("#/info", info, "title", "version", BuiltKey)
@@ -265,17 +266,18 @@ func convertOpenAPI(doc map[string]any) (*API, error) {
 }
 
 // keepServedModels keeps the models the operations use, which the platform
-// validates. Of the rest, the page wrappers are served as their items, the
-// variants inside the oneOfs that hold them, and the platform's Error is a
-// 4xx response's content alone; any other model no operation uses is
-// refused, as nothing would check it.
+// validates. Of the rest, the variants are served inside the oneOfs that
+// hold them, and the envelope's models only around a payload; any other model
+// no operation uses is refused, as nothing would check it.
 func (c *converter) keepServedModels(api *API) {
 	used := servedModelUse(api)
-	if where, ok := used[platformErrorName]; ok {
-		c.fail(where, "uses the platform's Error, which is only the content of a 4xx response")
+	for _, name := range platformModels {
+		if where, ok := used[name]; ok {
+			c.fail(where, "uses the platform's %s, which only the envelope holds", name)
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(api.Models)) {
-		if _, ok := used[name]; !ok && name != platformErrorName && !c.pages[name] && !c.variants[name] {
+		if _, ok := used[name]; !ok && !slices.Contains(platformModels, name) && !c.variants[name] {
 			c.fail(componentSchemas+name, unusedModel, name)
 		}
 	}
@@ -486,10 +488,8 @@ func (c *converter) convertResponses(at string, rs map[string]any, paginated boo
 		case strings.HasPrefix(status, "4"):
 			c.errorContent(rAt+"/content", r["content"])
 			errs = append(errs, c.errorCodes(rAt, status, description)...)
-		case status == "200" && paginated:
-			out[status] = &Response{Description: description, Schema: c.pageItems(rAt+"/content", r["content"])}
 		default:
-			out[status] = &Response{Description: description, Schema: c.content(rAt+"/content", r["content"])}
+			out[status] = &Response{Description: description, Schema: c.payload(rAt+"/content", r["content"], status == "200" && paginated)}
 		}
 	}
 	return out, errs
@@ -518,43 +518,39 @@ func (c *converter) response(at string, v any) (string, map[string]any) {
 // errorContent checks a 4xx response's content: none, or the platform's
 // Error, which is the body every failure has.
 func (c *converter) errorContent(at string, v any) {
-	if v == nil {
-		return
-	}
-	content := c.object(at, v)
+	content, _ := v.(map[string]any)
 	media, _ := content["application/json"].(map[string]any)
 	schema, _ := media["schema"].(map[string]any)
-	if len(content) != 1 || len(media) != 1 || len(schema) != 1 || schema["$ref"] != platformErrorRef {
-		c.fail(at, "a 4xx response's content is the platform's Error: {application/json: {schema: {$ref: '%s'}}}", platformErrorRef)
+	if ref := componentSchemas + errorEnvelopeName; len(content) != 1 || len(media) != 1 || len(schema) != 1 || schema["$ref"] != ref {
+		c.fail(at, "a 4xx response's content is the platform's error envelope: {application/json: {schema: {$ref: '%s'}}}", ref)
 	}
 }
 
-// pageItems reads a paginated operation's page, an object of items and
-// next_cursor, as the array of items the definition declares.
-func (c *converter) pageItems(at string, content any) *Schema {
-	page := c.content(at, content)
-	if page == nil {
-		c.fail(at, "a paginated operation returns a page")
+// payload is the data of a response whose content is the platform envelope:
+// data beside the platform's Meta, or for a page its items beside PageMeta.
+func (c *converter) payload(at string, content any, page bool) *Schema {
+	envelope := c.content(at, content)
+	if envelope == nil {
+		if page {
+			c.fail(at, "a paginated operation returns a page")
+		}
 		return nil
 	}
-	if page.Type == TypeRef {
-		c.pages[page.Ref] = true
-		at = componentSchemas + page.Ref
-		// ref has refused a page that names no model.
-		if page = c.converted[page.Ref]; page == nil {
-			return nil
-		}
+	at += "/application~1json/schema"
+	meta := componentSchemas + metaName
+	if page {
+		meta = componentSchemas + pageMetaName
 	}
-	items, cursor := page.Field("items"), page.Field("next_cursor")
+	data, metaField := envelope.Field("data"), envelope.Field("meta")
 	switch {
-	case page.Type != TypeObject || len(page.Fields) != 2 || items == nil || cursor == nil:
-		c.fail(at, "a page is an object of exactly items and next_cursor")
-	case items.Type != TypeArray || !items.Required:
-		c.fail(at+"/properties/items", "a page's items are a required array")
-	case cursor.Type != TypeString || cursor.Required:
-		c.fail(at+"/properties/next_cursor", "a page's next_cursor is an optional string")
+	case envelope.Type != TypeObject || len(envelope.Fields) != 2 || data == nil || metaField == nil || !data.Required || !metaField.Required:
+		c.fail(at, "a response's content is the platform envelope: an object of a required data and meta")
+	case metaField.Type != TypeRef || componentSchemas+metaField.Ref != meta:
+		c.fail(at+"/properties/meta", "this response's meta is {$ref: '%s'}", meta)
+	case page && data.Type != TypeArray:
+		c.fail(at+"/properties/data", "a page's data is the array of its items")
 	default:
-		return &items.Schema
+		return &data.Schema
 	}
 	return nil
 }
