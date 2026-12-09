@@ -591,6 +591,11 @@ func (c *converter) schema(at string, v any) Schema {
 		}
 		return Schema{}
 	}
+	// A schema's location is copied into each of its keywords' locations,
+	// so a long one costs as a long string does.
+	if !c.spend(at, len(at)/stringBytes) {
+		return Schema{}
+	}
 	m := c.object(at, v)
 	if _, ok := m["$ref"]; ok {
 		return c.ref(at, m)
@@ -755,6 +760,9 @@ func (c *converter) objectSchema(at string, m map[string]any, s *Schema) {
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
+		if c.overBudget() {
+			break
+		}
 		fieldAt := at + "/properties/" + escapePointer(name)
 		f := &Field{Name: name, Required: required[name], Since: c.since}
 		f.Schema = c.schema(fieldAt, properties[name])

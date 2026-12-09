@@ -110,9 +110,9 @@ func IsOpenAPI(raw []byte) bool {
 	for line := range bytes.Lines(bytes.TrimPrefix(raw, []byte("\uFEFF"))) {
 		trimmed := bytes.TrimSpace(line)
 		switch {
-		case len(trimmed) == 0 || trimmed[0] == '#':
-		case trimmed[0] == '%' && !started:
-		case string(trimmed) == "---" && !started:
+		case len(trimmed) == 0 || trimmed[0] == '#', trimmed[0] == '%' && !started:
+			continue
+		case bytes.Equal(trimmed, []byte("---")) && !started:
 			started = true
 		default:
 			return bytes.HasPrefix(line, []byte("openapi:"))
@@ -251,9 +251,9 @@ func nodeValue(n *yaml.Node) (any, error) {
 	return scalarValue(n)
 }
 
-// scalarValue is a scalar as YAML resolves it, as a JSON value: a number in
-// decimal, and a timestamp as a date when it has no time of day, else as
-// RFC 3339.
+// scalarValue is a scalar as YAML resolves it, as a JSON value: a number as
+// encoding/json writes it, and a timestamp as a date when it has no time of
+// day, else as RFC 3339.
 func scalarValue(n *yaml.Node) (any, error) {
 	var v any
 	if err := n.Decode(&v); err != nil {

@@ -393,7 +393,7 @@ func TestParseOpenAPIRefusesALongKeyCheaply(t *testing.T) {
 	_, err := ParseOpenAPI([]byte(doc))
 	elapsed := time.Since(start)
 	runtime.ReadMemStats(&after)
-	if err == nil || !strings.Contains(err.Error(), "a key is at most 256 bytes") {
+	if err == nil || !strings.Contains(err.Error(), fmt.Sprintf("a key is at most %d bytes", maxKeyLength)) {
 		t.Errorf("got %.200v", err)
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; elapsed > 500*time.Millisecond || allocated > 200<<20 {
@@ -419,7 +419,7 @@ func TestParseOpenAPIReadsFloatsAsJSONWritesThem(t *testing.T) {
 
 // A document opening with a byte order mark and a --- marker is read as any
 // other; one with a YAML directive is refused as such.
-func TestParseOpenAPIReadsADocumentsPreamble(t *testing.T) {
+func TestParseServedReadsADocumentsPreamble(t *testing.T) {
 	served := "\uFEFF---\n" + servedThings
 	if !IsOpenAPI([]byte(served)) {
 		t.Fatal("not recognised")
@@ -428,7 +428,42 @@ func TestParseOpenAPIReadsADocumentsPreamble(t *testing.T) {
 		t.Fatal(err)
 	}
 	directed := "%YAML 1.2\n---\n" + servedThings
-	if _, err := ParseServed([]byte(directed)); !IsOpenAPI([]byte(directed)) || err == nil || !strings.Contains(err.Error(), "a served document has no YAML directives") {
+	if !IsOpenAPI([]byte(directed)) {
+		t.Fatal("a directive: not recognised")
+	}
+	if _, err := ParseServed([]byte(directed)); err == nil || !strings.Contains(err.Error(), "a served document has no YAML directives") {
 		t.Errorf("a directive: %v", err)
+	}
+}
+
+// A deep schema of long names costs its locations, so one built to repeat
+// them is refused quickly.
+func TestParseOpenAPIChargesLongLocations(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n        deep: {$ref: \"#/components/schemas/Deep\"}\n", 1))
+	b.WriteString("    Deep: ")
+	for level := 0; level < 40; level++ {
+		b.WriteString("{type: object, properties: {n" + strings.Repeat("a", 250) + ": ")
+	}
+	b.WriteString("{type: object, properties: {")
+	for i := 0; i < 20_000; i++ {
+		fmt.Fprintf(&b, "p%d: {type: string}, ", i)
+	}
+	b.WriteString("}}" + strings.Repeat("}}", 40) + "\n")
+	doc := b.String()
+	if len(doc) > MaxOpenAPISize {
+		t.Fatalf("%d bytes, over the cap", len(doc))
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	start := time.Now()
+	_, err := ParseOpenAPI([]byte(doc))
+	elapsed := time.Since(start)
+	runtime.ReadMemStats(&after)
+	if err == nil || !strings.Contains(err.Error(), "the definition is too large") {
+		t.Errorf("got %.200v", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; elapsed > 500*time.Millisecond || allocated > 300<<20 {
+		t.Errorf("took %v and %d MB", elapsed, allocated>>20)
 	}
 }
