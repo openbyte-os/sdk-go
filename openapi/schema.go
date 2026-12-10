@@ -6,6 +6,7 @@ import (
 	"maps"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -554,9 +555,23 @@ func (c *checker) enumSchema(at string, listed []string, described any) {
 	}
 	for _, value := range slices.Sorted(maps.Keys(descriptions)) {
 		if !isListed[value] {
-			c.fail(at+"/x-enum-descriptions/"+escapePointer(value), "describes no value of the enum")
+			c.fail(at+"/x-enum-descriptions/"+escapePointer(value), "describes no value of the enum%s", decimalHint(value, isListed))
 		}
 	}
+}
+
+// decimalHint names the decimal text a description key written as a number
+// is keyed by, when the enum lists that number, or is "".
+func decimalHint(key string, isListed map[string]bool) string {
+	f, err := strconv.ParseFloat(key, 64)
+	if err != nil {
+		return ""
+	}
+	decimal, err := json.Marshal(f)
+	if err != nil || !isListed[string(decimal)] {
+		return ""
+	}
+	return fmt.Sprintf("; a number's description is keyed by its decimal text: %s", decimal)
 }
 
 // objectSchema checks an object's fields, in name order, or a map's values.

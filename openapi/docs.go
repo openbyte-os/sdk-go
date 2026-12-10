@@ -77,11 +77,7 @@ func (c *checker) externalDocs(at string, v any) {
 // names.
 func (c *checker) tags(v any) map[string]bool {
 	listed := map[string]bool{}
-	items := c.list("#/tags", v)
-	if !c.spendItems("#/tags", len(items)) {
-		return listed
-	}
-	for i, item := range items {
+	for i, item := range c.list("#/tags", v) {
 		at := fmt.Sprintf("#/tags/%d", i)
 		m := c.object(at, item)
 		c.allowKeys(at, m, "name", "description", "externalDocs")

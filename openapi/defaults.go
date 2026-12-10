@@ -7,7 +7,6 @@ import (
 	"reflect"
 	"regexp"
 	"slices"
-	"time"
 	"unicode/utf8"
 )
 
@@ -129,10 +128,11 @@ func numberOf(v any) *float64 {
 
 type formatRange struct{ min, max *big.Rat }
 
-// formatRanges are the values each sized integer format holds.
+// formatRanges are the values each sized format holds.
 var formatRanges = map[string]formatRange{
 	"int32": {new(big.Rat).SetInt64(math.MinInt32), new(big.Rat).SetInt64(math.MaxInt32)},
 	"int64": {new(big.Rat).SetInt64(math.MinInt64), new(big.Rat).SetInt64(math.MaxInt64)},
+	"float": {new(big.Rat).SetFloat64(-math.MaxFloat32), new(big.Rat).SetFloat64(math.MaxFloat32)},
 }
 
 // withinFormat checks a number is within its format's range, if it has one.
@@ -147,12 +147,10 @@ func (c *checker) withinFormat(at, format string, number json.Number) {
 	}
 }
 
-// fullTime is RFC 3339's full-time, which time.Parse reads more loosely.
-var fullTime = regexp.MustCompile(`^[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]+)?(Z|[+-][0-9]{2}:[0-9]{2})$`)
+// fullTime is RFC 3339's full-time: hours 00-23, a leap second at :60, and
+// an offset of Z or hours 00-23 and minutes.
+var fullTime = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60)(\.[0-9]+)?([Zz]|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
 
 // isTime reports whether text is a time as RFC 3339 writes one, a
 // full-time: 15:04:05Z or 15:04:05.5+01:00.
-func isTime(text string) bool {
-	_, err := time.Parse("15:04:05Z07:00", text)
-	return fullTime.MatchString(text) && err == nil
-}
+func isTime(text string) bool { return fullTime.MatchString(text) }

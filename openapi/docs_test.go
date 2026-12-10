@@ -38,13 +38,18 @@ func TestCheckAcceptsTheDocumentationAndSmallGaps(t *testing.T) {
 			"externalDocs: {url: https://example.com/docs}\nservers:\n",
 		getThingOp, getThingOp+"      externalDocs: {url: https://example.com/get}\n",
 		notFound, notFound+`        "500": {description: Broken., `+errorBody+"}\n"+
-			`        default: {description: "`+"`unexpected`"+`: Something failed.", `+errorBody+"}\n",
+			`        default: {description: Something failed., `+errorBody+"}\n",
 		"      required: [id]\n", "      title: A thing\n      externalDocs: {url: https://example.com/thing}\n      required: [id]\n",
 		sizeLine, "        size: {type: integer, format: int32, title: Size, minimum: 1, enum: [1, 2, 4], x-enum-descriptions: {\"1\": One.}, default: 2, const: 2}\n"+
 			"        weight: {type: number, format: double, enum: [0.5, 1.5]}\n"+
 			"        ratio: {type: number, format: float}\n"+
 			"        large: {type: integer, format: int64, maximum: 9007199254740992}\n"+
 			"        at: {type: string, format: time, default: \"12:30:00.5+01:00\"}\n"+
+			"        leap: {type: string, format: time, default: \"23:59:60Z\"}\n"+
+			"        midnight: {type: string, format: time, const: \"00:00:00z\"}\n"+
+			"        small: {type: number, format: float, maximum: 3e38}\n"+
+			"        top: {type: integer, format: int32, default: 2147483647}\n"+
+			"        bottom: {type: integer, format: int64, default: -9223372036854775808}\n"+
 			"        pick: {title: Pick, externalDocs: {url: https://example.com/pick}, oneOf: [{$ref: \"#/components/schemas/Leaf\"}], discriminator: {propertyName: kind, mapping: {l: \"#/components/schemas/Leaf\"}}}\n",
 		"    Thing:\n", "    Leaf: {type: object, required: [kind], properties: {kind: {type: string}}}\n    Thing:\n")
 	if _, err := Check([]byte(doc)); err != nil {
@@ -94,7 +99,17 @@ func TestCheckRefusesWhatTheSmallGapsRule(t *testing.T) {
 		"an email that isn't one":              {info("  contact: {email: \"Team <team@example.com>\"}\n"), "#/info/contact/email: is an email address"},
 		"a time with a one-digit hour":         {field("{type: string, format: time, default: \"1:04:05Z\"}"), "f/default: is not a time"},
 		"a time with a comma":                  {field("{type: string, format: time, default: \"15:04:05,5Z\"}"), "f/default: is not a time"},
-		"a tag key it has no place for":        {[]string{"servers:\n", "tags: [{name: things, colour: red}]\nservers:\n"}, "colour is not supported here"},
+		"an hour past 23":                      {field("{type: string, format: time, default: \"24:00:00Z\"}"), "f/default: is not a time"},
+		"a minute past 59":                     {field("{type: string, format: time, default: \"12:60:00Z\"}"), "f/default: is not a time"},
+		"an offset of 24 hours":                {field("{type: string, format: time, default: \"12:00:00+24:00\"}"), "f/default: is not a time"},
+		"a float bound past float32":           {field("{type: number, format: float, maximum: 1e300}"), "f/maximum: is outside float"},
+		"a float default past float32":         {field("{type: number, format: float, default: -1e39}"), "f/default: is outside float"},
+		"an int32 one past its max":            {field("{type: integer, format: int32, default: 2147483648}"), "f/default: is outside int32"},
+		"a description keyed by 1e20":          {field("{type: number, enum: [1e20], x-enum-descriptions: {\"1e20\": Big.}}"), "describes no value of the enum; a number's description is keyed by its decimal text: 100000000000000000000"},
+		"a tag with an unknown key":            {[]string{"servers:\n", "tags: [{name: things, foo: 1}]\nservers:\n"}, "#/tags/0: foo is not supported here"},
+		"a oneOf's externalDocs not a link": {[]string{sizeLine, sizeLine + "        pick: {externalDocs: {url: \"javascript:x\"}, oneOf: [{$ref: \"#/components/schemas/Leaf\"}], discriminator: {propertyName: kind, mapping: {l: \"#/components/schemas/Leaf\"}}}\n",
+			"    Thing:\n", "    Leaf: {type: object, required: [kind], properties: {kind: {type: string}}}\n    Thing:\n"}, "pick/externalDocs/url: is an absolute http or https URL"},
+		"a tag key it has no place for": {[]string{"servers:\n", "tags: [{name: things, colour: red}]\nservers:\n"}, "colour is not supported here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuses(t, edited(t, c.edits...), c.want)
@@ -123,5 +138,13 @@ func TestCheckReadsALargeNumberEnumQuickly(t *testing.T) {
 	}
 	if took := time.Since(start); took > 3*time.Second {
 		t.Errorf("took %v", took)
+	}
+}
+
+// A description keyed by a number the enum doesn't list gets no hint.
+func TestCheckHintsOnlyAtAListedNumber(t *testing.T) {
+	_, err := Check([]byte(edited(t, sizeLine, sizeLine+"        f: {type: integer, enum: [1], x-enum-descriptions: {\"2\": Two.}}\n")))
+	if err == nil || !strings.HasSuffix(err.Error(), "x-enum-descriptions/2: describes no value of the enum") {
+		t.Errorf("got %v", err)
 	}
 }
