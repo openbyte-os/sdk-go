@@ -296,7 +296,7 @@ func (c *checker) schema(at string, v any) {
 	}
 	c.text(at+"/description", m["description"])
 	annotations := []string{"type", "description", "deprecated", "default", "examples"}
-	switch typ := c.typeOf(at, m["type"]); typ {
+	switch typ := c.checkType(at, m["type"]); typ {
 	case "string":
 		c.allowKeys(at, m, append(annotations, "format", "enum", "x-enum-descriptions", "minLength", "maxLength", "pattern")...)
 		c.stringSchema(at, m)
@@ -343,8 +343,8 @@ func (c *checker) annotate(at string, m map[string]any) {
 	}
 }
 
-// typeOf reads type: one type, or [type, "null"] for a nullable one.
-func (c *checker) typeOf(at string, v any) string {
+// checkType reads type: one type, or [type, "null"] for a nullable one.
+func (c *checker) checkType(at string, v any) string {
 	switch t := v.(type) {
 	case string:
 		return t
@@ -416,13 +416,13 @@ func (c *checker) bounds(at string, m map[string]any, minKey, maxKey string, exc
 func (c *checker) arraySchema(at string, m map[string]any) {
 	c.schema(at+"/items", m["items"])
 	c.bounds(at, m, "minItems", "maxItems")
-	if c.flag(at+"/uniqueItems", m["uniqueItems"]) && !c.scalar(m["items"]) {
+	if c.flag(at+"/uniqueItems", m["uniqueItems"]) && !c.isScalar(m["items"]) {
 		c.fail(at+"/uniqueItems", "unique holds an array of scalars to distinct items")
 	}
 }
 
-// scalar reports whether a schema, its $refs followed, is of a scalar type.
-func (c *checker) scalar(v any) bool {
+// isScalar reports whether a schema, its $refs followed, is of a scalar type.
+func (c *checker) isScalar(v any) bool {
 	for range maxDepth {
 		m, _ := v.(map[string]any)
 		ref, isRef := m["$ref"].(string)

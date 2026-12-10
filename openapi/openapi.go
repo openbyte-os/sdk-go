@@ -35,8 +35,8 @@ const (
 	ParamCursor = "cursor"
 )
 
-// methods are the HTTP methods an operation may have.
-var methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
+// Methods are the HTTP methods an operation may have.
+var Methods = []string{http.MethodGet, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete}
 
 // Spec is what Check reads from a served document.
 type Spec struct {
@@ -56,11 +56,9 @@ type Operation struct {
 }
 
 // IsOpenAPI reports whether raw is an OpenAPI document: JSON with an openapi
-// key, or YAML whose first line, past a byte order mark, blank lines,
-// comments, directives and one --- marker, is its openapi key. A directive
-// is then refused by Check, so it reads as a bad document, not as no
-// document. It reads no more than that, so a reply that is something else,
-// such as an app's catch-all page, costs no YAML parse.
+// key, or YAML whose firstLine is its openapi key. It reads no further, so a
+// reply that is something else, such as an app's catch-all page, costs no
+// YAML parse.
 func IsOpenAPI(raw []byte) bool {
 	if json.Valid(raw) {
 		var head struct {

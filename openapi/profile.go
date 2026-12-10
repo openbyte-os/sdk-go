@@ -3,6 +3,7 @@ package openapi
 import (
 	"fmt"
 	"maps"
+	"net/http"
 	"regexp"
 	"slices"
 	"strconv"
@@ -32,8 +33,8 @@ func reservedHeader(name string) bool {
 
 // operationKeys are the keys of a path item that hold its operations.
 var operationKeys = func() []string {
-	keys := make([]string, len(methods))
-	for i, m := range methods {
+	keys := make([]string, len(Methods))
+	for i, m := range Methods {
 		keys[i] = strings.ToLower(m)
 	}
 	return keys
@@ -133,16 +134,16 @@ func (c *checker) pathItem(spec *Spec, routes map[string]string, p string, item 
 			continue
 		}
 		opAt := at + "/" + key
-		id := c.operation(opAt, methods[i], p, c.object(opAt, op))
-		route := methods[i] + " " + placeholder.ReplaceAllString(p, "{}")
+		id := c.operation(opAt, Methods[i], p, c.object(opAt, op))
+		route := Methods[i] + " " + placeholder.ReplaceAllString(p, "{}")
 		switch {
 		case id == "":
 		case spec.Operations[id] != (Operation{}):
 			c.fail(opAt, "operationId %s is used twice", id)
 		case routes[route] != "":
-			c.fail(opAt, "%s %s is already served by %s", methods[i], p, routes[route])
+			c.fail(opAt, "%s %s is already served by %s", Methods[i], p, routes[route])
 		default:
-			spec.Operations[id] = Operation{Method: methods[i], Path: p}
+			spec.Operations[id] = Operation{Method: Methods[i], Path: p}
 			routes[route] = id
 		}
 	}
@@ -158,13 +159,13 @@ func (c *checker) operation(at, method, p string, op map[string]any) string {
 	paginated := c.flag(at+"/x-ob-paginated", op["x-ob-paginated"])
 	c.params(at, p, paginated, op["parameters"])
 	if body, ok := op["requestBody"]; ok {
-		if method == "GET" {
+		if method == http.MethodGet {
 			c.fail(at+"/requestBody", "a GET operation has no body")
 		}
 		c.body(at+"/requestBody", c.object(at+"/requestBody", body))
 	}
 	c.responses(at+"/responses", c.object(at+"/responses", op["responses"]), paginated)
-	if paginated && method != "GET" {
+	if paginated && method != http.MethodGet {
 		c.fail(at+"/x-ob-paginated", "a paginated operation is a GET")
 	}
 	id := c.text(at+"/operationId", op["operationId"])
@@ -360,29 +361,41 @@ func (c *checker) payload(at string, content any, page bool) {
 		return
 	}
 	at += "/application~1json/schema"
-	wrapper := c.object(at, media["schema"])
+	if data, ok := c.envelope(at, c.object(at, media["schema"]), page); ok {
+		c.pageData(at+"/properties/data", data, page)
+	}
+}
+
+// envelope checks a success's content schema is the platform envelope, and
+// is its data schema.
+func (c *checker) envelope(at string, wrapper map[string]any, page bool) (data any, ok bool) {
 	properties, _ := wrapper["properties"].(map[string]any)
 	meta := MetaName
 	if page {
 		meta = PageMetaName
 	}
 	c.allowKeys(at, wrapper, "type", "description", "required", "properties")
+	c.text(at+"/description", wrapper["description"])
 	switch {
 	case wrapper["type"] != "object" || len(properties) != 2 || properties["data"] == nil || properties["meta"] == nil ||
 		!sameSet(c.texts(at+"/required", wrapper["required"]), []string{"data", "meta"}):
 		c.fail(at, "a response's content is the platform envelope: an object of a required data and meta")
-		return
+		return nil, false
 	case !isRef(properties["meta"], componentSchemas+meta):
 		c.fail(at+"/properties/meta", "this response's meta is {$ref: '%s'}", componentSchemas+meta)
 	default:
 		c.platformUse(at+"/properties/meta", meta)
 	}
-	c.text(at+"/description", wrapper["description"])
-	data, _ := properties["data"].(map[string]any)
-	if page && typeName(data) != "array" {
-		c.fail(at+"/properties/data", "a page's data is the array of its items")
+	return properties["data"], true
+}
+
+// pageData checks an envelope's data, which for a page is the array of its
+// items.
+func (c *checker) pageData(at string, data any, page bool) {
+	if schema, _ := data.(map[string]any); page && typeName(schema) != "array" {
+		c.fail(at, "a page's data is the array of its items")
 	}
-	c.schema(at+"/properties/data", properties["data"])
+	c.schema(at, data)
 }
 
 // sameSet reports whether a and b hold the same values.

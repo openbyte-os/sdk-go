@@ -26,15 +26,14 @@ const PlatformFile = "platform.yaml"
 //go:embed platform.yaml
 var PlatformFiles embed.FS
 
-// Platform is PlatformFile's content.
-//
-//go:embed platform.yaml
-var Platform []byte
-
 // platformSchemas are Platform's models, as JSON values.
 var platformSchemas = func() map[string]any {
+	raw, err := PlatformFiles.ReadFile(PlatformFile)
+	if err != nil {
+		panic(err)
+	}
 	var root yaml.Node
-	if err := yaml.Unmarshal(Platform, &root); err != nil {
+	if err := yaml.Unmarshal(raw, &root); err != nil {
 		panic(err)
 	}
 	doc, err := jsonValues(&root)

@@ -13,7 +13,13 @@ import (
 
 // platformModelsYAML are the platform's models as a document's schemas hold
 // them.
-var platformModelsYAML = strings.SplitN(string(Platform), "  schemas:\n", 2)[1]
+var platformModelsYAML = func() string {
+	raw, err := PlatformFiles.ReadFile(PlatformFile)
+	if err != nil {
+		panic(err)
+	}
+	return strings.SplitN(string(raw), "  schemas:\n", 2)[1]
+}()
 
 var servedThings = `openapi: 3.1.0
 info:
@@ -145,7 +151,6 @@ func TestCheckRefusesWhatTheGatewayCannotRead(t *testing.T) {
 	}
 }
 
-// The profile's rules for names, paths, params, statuses and schemas.
 // A platform model used outside the envelope is refused for that use alone,
 // not for the platform models it holds.
 func TestCheckRefusesAPlatformModelOutsideTheEnvelopeOnce(t *testing.T) {
@@ -156,6 +161,7 @@ func TestCheckRefusesAPlatformModelOutsideTheEnvelopeOnce(t *testing.T) {
 	}
 }
 
+// The profile's rules for names, paths, params, statuses and schemas.
 func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 	get := "      operationId: getThing\n"
 	idParam := "        - {name: id, in: path, required: true, schema: {type: string, format: id}}\n"
@@ -253,7 +259,7 @@ func TestCheckRefusesAnOperationIDTwice(t *testing.T) {
 	refuses(t, strings.Replace(servedThings, "paths:\n", "paths:\n"+twice, 1), "operationId getThing is used twice")
 }
 
-func TestCheckRefusesA4xxWithoutTheErrorEnvelope(t *testing.T) {
+func TestCheckRefusesA4xxWhenTheDocumentHasNoErrorEnvelope(t *testing.T) {
 	refuses(t, servedThings[:strings.Index(servedThings, "    ErrorEnvelope:\n")], "names ErrorEnvelope, which the document does not hold")
 }
 
@@ -303,7 +309,7 @@ func TestADocumentIsServedAsYAMLWithItsBuildDay(t *testing.T) {
 	}
 	w := httptest.NewRecorder()
 	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/_kubex/api", nil))
-	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != "application/yaml" || !strings.Contains(w.Body.String(), "x-ob-built: \"2026-12-10\"") {
+	if w.Code != http.StatusOK || w.Header().Get("Content-Type") != ContentType || !strings.Contains(w.Body.String(), "x-ob-built: \"2026-12-10\"") {
 		t.Fatalf("served %d %s\n%s", w.Code, w.Header().Get("Content-Type"), w.Body)
 	}
 	if !strings.Contains(w.Body.String(), "\ninfo:\n  title: Things\n") {
