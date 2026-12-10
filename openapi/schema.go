@@ -5,7 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 )
@@ -44,6 +44,43 @@ type checker struct {
 	// the models each owner names, with where it first does.
 	owner string
 	uses  map[string]map[string]string
+	// patterns are the problems of each pattern already read, "" for none.
+	patterns map[string]string
+	// usedShared are the shared responses an operation uses.
+	usedShared map[string]bool
+}
+
+// maxPattern bounds a pattern's length, and maxPatternProgram what it
+// compiles to: a short pattern of nested counts can compile to millions of
+// instructions.
+const (
+	maxPattern        = 512
+	maxPatternProgram = 10000
+)
+
+// instructionsPerValue is how many of a pattern's instructions cost as much
+// as a value, so many distinct patterns spend the budget as their compiling
+// costs.
+const instructionsPerValue = 10
+
+// patternProblem is what is wrong with a pattern at, or "". Each distinct
+// pattern is compiled once.
+func (c *checker) patternProblem(at, pattern string) string {
+	if problem, seen := c.patterns[pattern]; seen {
+		return problem
+	}
+	problem := ""
+	if len(pattern) > maxPattern {
+		problem = fmt.Sprintf("a pattern is at most %d bytes", maxPattern)
+	} else if parsed, err := syntax.Parse(pattern, syntax.Perl); err != nil {
+		problem = fmt.Sprintf("is not a regular expression: %v", err)
+	} else if program, err := syntax.Compile(parsed.Simplify()); err != nil || len(program.Inst) > maxPatternProgram {
+		problem = fmt.Sprintf("is too complex a regular expression: at most %d instructions", maxPatternProgram)
+	} else {
+		c.spend(at, len(program.Inst)/instructionsPerValue)
+	}
+	c.patterns[pattern] = problem
+	return problem
 }
 
 // maxDepth bounds how deep a schema nests, variants included, far past any
@@ -120,11 +157,16 @@ func valueCost(v any) int {
 }
 
 func (c *checker) fail(at, format string, args ...any) {
+	if len(c.errs.errs) >= maxProblems {
+		c.errs.more++
+		return
+	}
 	c.errs.add(fmt.Errorf("%s: %s", shownAt(at), fmt.Sprintf(format, args...)))
 }
 
 // docsExtension reports whether k is an x- key for the docs alone.
 func docsExtension(k string) bool {
+	k = strings.ToLower(k)
 	return strings.HasPrefix(k, "x-") && !strings.HasPrefix(k, "x-ob-")
 }
 
@@ -194,6 +236,11 @@ func (c *checker) number(at string, v any) *float64 {
 
 func (c *checker) texts(at string, v any) []string {
 	items := c.list(at, v)
+	// Each item's location copies the list's, so a long one costs as a long
+	// string does.
+	if !c.spend(at, len(items)*(len(at)/stringBytes)) {
+		return nil
+	}
 	out := make([]string, len(items))
 	for i, item := range items {
 		out[i] = c.text(fmt.Sprintf("%s/%d", at, i), item)
@@ -437,8 +484,8 @@ func (c *checker) isScalar(v any) bool {
 
 func (c *checker) stringSchema(at string, m map[string]any) {
 	if pattern := c.text(at+"/pattern", m["pattern"]); pattern != "" {
-		if _, err := regexp.Compile(pattern); err != nil {
-			c.fail(at+"/pattern", "is not a regular expression: %v", err)
+		if problem := c.patternProblem(at+"/pattern", pattern); problem != "" {
+			c.fail(at+"/pattern", "%s", problem)
 		}
 	}
 	c.bounds(at, m, "minLength", "maxLength")

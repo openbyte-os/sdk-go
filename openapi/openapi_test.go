@@ -116,7 +116,7 @@ func TestCheckRefusesWhatTheGatewayCannotRead(t *testing.T) {
 		"an escaped $ref":                          {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Th%69ng"}`, "is not the document's own", false},
 		"a bad build day":                          {"  version: 1.2.0\n", "  version: 1.2.0\n  x-ob-built: soon\n", "#/info/x-ob-built: is the day the app was built", false},
 		"a limit that isn't a number":              {"size: {type: integer, minimum: 1}", `size: {type: integer, minimum: "1"}`, "#/components/schemas/Thing/properties/size/minimum: must be a number", false},
-		"a missing shared response":                {`"404": {$ref: "#/components/responses/NotFound"}`, `"404": {$ref: "#/components/responses/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/404/$ref: names no shared response", true},
+		"a missing shared response":                {`"404": {$ref: "#/components/responses/NotFound"}`, `"404": {$ref: "#/components/responses/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/404/$ref: names no shared response", false},
 		"a $ref to no model":                       {`{$ref: "#/components/schemas/Thing"}`, `{$ref: "#/components/schemas/Gone"}`, "#/paths/~1v1~1things~1{id}/get/responses/200/content/application~1json/schema/properties/data/$ref: names no model", false},
 		"a tag":                                    {"  title: Things\n", "  title: !!str Things\n", "tag !!str: a served document has no YAML anchors, aliases, << or tags", false},
 		"a binary key":                             {"      operationId: getThing\n", "      operationId: getThing\n      !!binary JHJlZg==: x\n", "tag !!binary", false},
@@ -170,7 +170,7 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"OpenAPI 3.0":                  {"openapi: 3.1.0\n", "openapi: 3.0.3\n", "#/openapi: the document is OpenAPI 3.1"},
 		"a version that isn't semver":  {"  version: 1.2.0\n", "  version: v1.2\n", "#/info/version: is the app's version"},
 		"a base path with a slash":     {"  - url: /api\n", "  - url: /api/\n", "#/servers/0/url: is empty or an absolute path"},
-		"a relative path":              {"  /v1/things/{id}:\n", "  v1/things/{id}:\n", "a path is absolute, with {name} placeholders"},
+		"a relative path":              {"  /v1/things/{id}:\n", "  v1/things/{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
 		"an operationId in snake_case": {get, "      operationId: get_thing\n", "operation IDs are camelCase"},
 		"no operationId":               {get, "", "needs an operationId"},
 		"a route served twice":         {"paths:\n", "paths:\n  /v1/things/{key}:\n    get:\n      operationId: findThing\n      parameters:\n        - {name: key, in: path, required: true, schema: {type: string}}\n      responses: {\"204\": {description: Done.}}\n", "GET /v1/things/{key} is already served by"},
@@ -200,6 +200,13 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"a zero multipleOf":            {"size: {type: integer, minimum: 1}", "size: {type: integer, multipleOf: 0}", "multipleOf: must be greater than 0"},
 		"unique objects":               {size, size + "        parts: {type: array, uniqueItems: true, items: {type: object}}\n", "unique holds an array of scalars"},
 		"a required field's default":   {"      required: [id]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1}\n", "      required: [id, size]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1, default: 2}\n", "a required field has no default"},
+		"an unused shared response":    {"  responses:\n    NotFound:\n", "  responses:\n    Spare: {description: Spare.}\n    NotFound:\n", "shared response Spare: no operation uses it"},
+		"an x-ob- key in mixed case":   {"      x-ob-permissions: [api.things.read]\n", "      x-Ob-permissions: [api.things.read]\n", "x-Ob-permissions is not supported here"},
+		"a forwarded-for header":       {idParam, idParam + "        - {name: X-Forwarded-For, in: header, schema: {type: string}}\n", "not a header an operation can declare"},
+		"a path with an empty segment": {"  /v1/things/{id}:\n", "  /v1//things/{id}:\n", "a path is absolute, of plain segments"},
+		"a path with a trailing slash": {"  /v1/things/{id}:\n", "  /v1/things/{id}/:\n", "a path is absolute, of plain segments"},
+		"a pattern too long":           {size, size + "        code: {type: string, pattern: \"" + strings.Repeat("a", 513) + "\"}\n", "a pattern is at most 512 bytes"},
+		"a pattern too complex":        {size, size + "        code: {type: string, pattern: \"(?:ab|cd|ef|gh|ij|kl|mn|op|qr|st){1000}\"}\n", "is too complex a regular expression"},
 		"a required param's default":   {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required param has no default"},
 		"a description twice":          {idParam, "        - {name: id, in: path, required: true, description: The ID., schema: {type: string, description: Its ID.}}\n", "description is set here and on the schema; keep one"},
 	} {
@@ -278,6 +285,38 @@ func TestCheckRefusesAOneOfOfNoneOrItself(t *testing.T) {
 			t.Errorf("%s: got %v", name, err)
 		}
 	}
+}
+
+// A refusal past its first problems costs no more per problem, however long
+// its locations: a deep schema of long names holding many unknown keys.
+func TestCheckRefusesManyProblemsCheaply(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n        deep: {$ref: \"#/components/schemas/Deep\"}\n", 1))
+	b.WriteString("    Deep: ")
+	for level := 0; level < 60; level++ {
+		b.WriteString("{type: object, properties: {n" + strings.Repeat("a", 250) + ": ")
+	}
+	b.WriteString("{type: string")
+	for i := 0; i < 50_000; i++ {
+		fmt.Fprintf(&b, ", k%d: 0", i)
+	}
+	b.WriteString("}" + strings.Repeat("}}", 60) + "\n")
+	if b.Len() > MaxSize {
+		t.Fatalf("%d bytes, over the cap", b.Len())
+	}
+	measured(t, 500*time.Millisecond, 300, func() { _, _ = Check([]byte(b.String())) })
+}
+
+// Many distinct patterns, each within its own bound, spend the document's
+// budget as they cost to compile.
+func TestCheckChargesEachPatternsProgram(t *testing.T) {
+	var b strings.Builder
+	b.WriteString(servedThings)
+	b.WriteString("    Many:\n      type: object\n      properties:\n")
+	for i := 0; i < 2_000; i++ {
+		fmt.Fprintf(&b, "        p%d: {type: string, pattern: \"(?:ab|cd|ef|gh|ij|kl|mn|op|qr|%d){300}\"}\n", i, i)
+	}
+	within(t, "2000 patterns", time.Second, func() { refuses(t, b.String(), "the definition is too large") })
 }
 
 func TestIsOpenAPI(t *testing.T) {

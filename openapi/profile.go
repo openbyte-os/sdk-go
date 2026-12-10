@@ -23,12 +23,19 @@ var (
 	errorLine = regexp.MustCompile("^`([^`]+)`: (.+)$")
 )
 
-// reservedHeader reports whether a header is the platform's, which no
+// reservedHeaders are the platform's and HTTP's own headers, which no
 // operation declares.
+var reservedHeaders = []string{
+	"authorization", "idempotency-key", "content-type", "content-length", "host", "cookie", "forwarded",
+	"x-forwarded-for", "x-forwarded-host", "x-forwarded-proto", "x-real-ip",
+	"connection", "keep-alive", "te", "trailer", "transfer-encoding", "upgrade",
+}
+
+// reservedHeader reports whether a header is the platform's or HTTP's, which
+// no operation declares.
 func reservedHeader(name string) bool {
 	name = strings.ToLower(name)
-	return name == "authorization" || name == "idempotency-key" || name == "content-type" || name == "host" ||
-		strings.HasPrefix(name, "ob-") || strings.HasPrefix(name, "rubix-") || strings.HasPrefix(name, "x-kx-")
+	return slices.Contains(reservedHeaders, name) || strings.HasPrefix(name, "ob-") || strings.HasPrefix(name, "rubix-") || strings.HasPrefix(name, "x-kx-")
 }
 
 // operationKeys are the keys of a path item that hold its operations.
@@ -42,7 +49,8 @@ var operationKeys = func() []string {
 
 // checkDocument checks a served document's values against the profile.
 func checkDocument(doc map[string]any) (*Spec, error) {
-	c := &checker{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}, uses: map[string]map[string]string{}}
+	c := &checker{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}, uses: map[string]map[string]string{},
+		patterns: map[string]string{}, usedShared: map[string]bool{}}
 	spec := c.document(doc)
 	if err := c.errs.err(); err != nil {
 		return nil, err
@@ -67,6 +75,7 @@ func (c *checker) document(doc map[string]any) *Spec {
 		c.pathItem(spec, routes, p, c.object("#/paths/"+escapePointer(p), paths[p]))
 	}
 	c.keepServedModels()
+	c.keepUsedResponses()
 	return spec
 }
 
@@ -112,11 +121,11 @@ func validBasePath(path string) bool {
 		!slices.Contains(segments, "") && !slices.Contains(segments, ".") && !slices.Contains(segments, "..")
 }
 
-// validPath reports whether p is an operation's path: absolute, with {name}
-// placeholders.
+// validPath reports whether p is an operation's path: absolute, of plain
+// segments and {name} placeholders.
 func validPath(p string) bool {
-	segments := strings.Split(p, "/")
-	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "?#\\% \t\r\n") && !slices.Contains(segments, "..") &&
+	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "?#\\% \t\r\n") && !slices.Contains(segments, "..") && !slices.Contains(segments, "") &&
 		!slices.Contains(segments, ".") && !strings.ContainsAny(placeholder.ReplaceAllString(p, "x"), "{}")
 }
 
@@ -125,7 +134,7 @@ func validPath(p string) bool {
 func (c *checker) pathItem(spec *Spec, routes map[string]string, p string, item map[string]any) {
 	at := "#/paths/" + escapePointer(p)
 	if !validPath(p) {
-		c.fail(at, "a path is absolute, with {name} placeholders")
+		c.fail(at, "a path is absolute, of plain segments and {name} placeholders")
 	}
 	c.allowKeys(at, item, operationKeys...)
 	for i, key := range operationKeys {
@@ -287,6 +296,16 @@ func (c *checker) media(at string, v any) map[string]any {
 	return media
 }
 
+// keepUsedResponses refuses a shared response no operation uses, as nothing
+// would check it.
+func (c *checker) keepUsedResponses() {
+	for _, name := range slices.Sorted(maps.Keys(c.shared)) {
+		if !c.usedShared[name] {
+			c.fail(componentResponses+name, "shared response %s: no operation uses it; use it or remove it", name)
+		}
+	}
+}
+
 // responses checks an operation's successes, its errors, and a page's 200.
 func (c *checker) responses(at string, rs map[string]any, paginated bool) {
 	success, codes := false, map[string]bool{}
@@ -331,6 +350,7 @@ func (c *checker) response(at string, v any) (string, map[string]any) {
 		c.fail(at+"/$ref", "names no shared response")
 		return at, nil
 	}
+	c.usedShared[name] = true
 	if !c.spendOn(at, componentResponses+name, c.shared[name]) {
 		return at, nil
 	}
