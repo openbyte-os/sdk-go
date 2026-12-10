@@ -95,16 +95,18 @@ func firstLine(raw []byte) (line []byte, directive bool) {
 // Check reads the one OpenAPI 3.1 document an app serves, every $ref
 // internal, and refuses what the platform's profile has no place for.
 func Check(raw []byte) (*Spec, error) {
-	doc, err := decode(raw)
+	doc, err := Decode(raw)
 	if err != nil {
 		return nil, err
 	}
 	return checkDocument(doc)
 }
 
-// decode reads a served document as JSON values, refusing what it must not
-// hold as YAML before decoding can read it otherwise.
-func decode(raw []byte) (map[string]any, error) {
+// Decode reads a served document as JSON values, numbers as json.Number,
+// within the bounds Check reads it in. It refuses what the document must not
+// hold as YAML before decoding can read it otherwise, and checks nothing of
+// the profile.
+func Decode(raw []byte) (map[string]any, error) {
 	if len(raw) > MaxSize {
 		return nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxSize>>10)
 	}

@@ -492,7 +492,7 @@ func TestCheckChargesLongLocations(t *testing.T) {
 // A float is read as encoding/json writes it, so a whole one stays whole.
 func TestDecodeReadsFloatsAsJSONWritesThem(t *testing.T) {
 	doc := strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1}\n        weight: {type: number, default: 1000000.0, maximum: 0.5e7}\n        ratio: {type: number, default: 0.5}\n", 1)
-	values, err := decode([]byte(doc))
+	values, err := Decode([]byte(doc))
 	if err != nil {
 		t.Fatal(err)
 	}
