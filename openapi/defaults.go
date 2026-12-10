@@ -53,8 +53,8 @@ func (c *checker) stringDefault(at string, value any, m map[string]any) {
 	if high := numberOf(m["maxLength"]); high != nil && length > *high {
 		c.fail(at, "is longer than maxLength")
 	}
-	if text, isText := m["pattern"].(string); isText {
-		if p := c.patterns[text]; p != nil && p.re != nil && !p.re.MatchString(value.(string)) {
+	if source, isText := m["pattern"].(string); isText {
+		if p := c.readPattern(at, source); p.re != nil && !p.re.MatchString(text) {
 			c.fail(at, "does not match the pattern")
 		}
 	}
@@ -62,8 +62,12 @@ func (c *checker) stringDefault(at string, value any, m map[string]any) {
 
 func (c *checker) numberDefault(at, typ string, value any, m map[string]any) {
 	number, ok := value.(json.Number)
-	exact, isExact := new(big.Rat).SetString(string(number))
-	if !ok || !isExact {
+	if !ok {
+		c.fail(at, "is not a number")
+		return
+	}
+	exact, ok := new(big.Rat).SetString(string(number))
+	if !ok {
 		c.fail(at, "is not a number")
 		return
 	}

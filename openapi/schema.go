@@ -122,8 +122,8 @@ func valueCost(v any) int {
 	return cost
 }
 
-// spendItems spends what n items of a list at cost, as each item's location
-// copies the list's, so a long one costs as a long string does.
+// spendItems charges n items whose locations each copy at, as a long
+// location costs as a long string does.
 func (c *checker) spendItems(at string, n int) bool {
 	return c.spend(at, n*(len(at)/stringBytes))
 }
@@ -302,9 +302,7 @@ func (c *checker) schema(at string, v any) {
 		}
 		return
 	}
-	// A schema's location is copied into each of its keywords' locations,
-	// so a long one costs as a long string does.
-	if !c.spend(at, len(at)/stringBytes) {
+	if !c.spendItems(at, 1) {
 		return
 	}
 	m := c.object(at, v)
@@ -374,11 +372,11 @@ func (c *checker) checkType(at string, v any) string {
 	case string:
 		return t
 	case []any:
-		var types []string
-		nullable := false
 		if !c.spendItems(at, len(t)) {
 			return ""
 		}
+		var types []string
+		nullable := false
 		for _, item := range t {
 			if name := c.text(at+"/type", item); name == "null" {
 				nullable = true

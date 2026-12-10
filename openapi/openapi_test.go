@@ -224,7 +224,7 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"a pattern too long":               {size, size + "        code: {type: string, pattern: \"" + strings.Repeat("a", 513) + "\"}\n", "a pattern is at most 512 bytes"},
 		"a pattern too complex":            {size, size + "        code: {type: string, pattern: \"(?:ab|cd|ef|gh|ij|kl|mn|op|qr|st){1000}\"}\n", "is too complex a regular expression"},
 		"a required field's null default":  {"      required: [id]\n      properties:\n        id: {type: string, format: id}\n", "      required: [id]\n      properties:\n        id: {type: [string, \"null\"], format: id, default: null}\n", "a required field has no default"},
-		"a path param's null default":      {idParam, "        - {name: id, in: path, required: true, schema: {type: [string, \"null\"], default: null}}\n", "a required param has no default"},
+		"a path param's null default":      {idParam, "        - {name: id, in: path, required: true, schema: {type: [string, \"null\"], default: null}}\n", "a required parameter has no default"},
 		"an upper-case X- key":             {get, get + "      X-Docs: hi\n", "X-Docs is not supported here"},
 		"a placeholder inside a segment":   {"  /v1/things/{id}:\n", "  /v1/things/x{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
 		"a placeholder with a suffix":      {"  /v1/things/{id}:\n", "  /v1/things/{id}.json:\n", "a path is absolute, of plain segments and {name} placeholders"},
@@ -240,7 +240,7 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"a default off the pattern":        {size, size + "        code: {type: string, pattern: \"^[a-z]+$\", default: AB}\n", "default: does not match the pattern"},
 		"a boolean default as text":        {size, size + "        on: {type: boolean, default: \"yes\"}\n", "default: is not true or false"},
 		"a null default, not nullable":     {size, size + "        note: {type: string, default: null}\n", "default: is null, and the schema is not nullable"},
-		"a required param's default":       {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required param has no default"},
+		"a required param's default":       {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required parameter has no default"},
 		"a description twice":              {idParam, "        - {name: id, in: path, required: true, description: The ID., schema: {type: string, description: Its ID.}}\n", "description is set here and on the schema; keep one"},
 	} {
 		t.Run(name, func(t *testing.T) {

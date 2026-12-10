@@ -15,8 +15,7 @@ const (
 )
 
 // instructionsPerValue is how many of a pattern's instructions cost as much
-// as a value, so many distinct patterns spend the budget as their compiling
-// costs.
+// as one value of the budget.
 const instructionsPerValue = 10
 
 // pattern is a pattern as read: what is wrong with it, or what it compiles
@@ -26,9 +25,8 @@ type pattern struct {
 	re      *regexp.Regexp
 }
 
-// readPattern reads a pattern at, once for each distinct one. A pattern too
-// large to compile is refused before it is compiled; it costs the budget as
-// one at the bound would.
+// readPattern parses and sizes each distinct pattern once, and charges the
+// budget for it; one over the bound is refused uncompiled.
 func (c *checker) readPattern(at, text string) *pattern {
 	if p, seen := c.patterns[text]; seen {
 		return p
@@ -57,13 +55,11 @@ func (c *checker) readPattern(at, text string) *pattern {
 }
 
 // patternSize is about how many instructions a parsed pattern compiles to,
-// its start and its match included, past maxPatternProgram counted as
-// maxPatternProgram+1.
+// its start and its match included.
 func patternSize(re *syntax.Regexp) int { return bounded(programSize(re) + 2) }
 
-// programSize is about how many instructions a parsed pattern's tree takes,
-// past maxPatternProgram counted as maxPatternProgram+1: its literals and
-// classes, each alternative and each copy a count makes.
+// programSize is about how many instructions a parsed pattern's tree takes:
+// its literals and classes, each alternative and each copy a count makes.
 func programSize(re *syntax.Regexp) int {
 	size := 0
 	for _, sub := range re.Sub {
@@ -90,4 +86,5 @@ func programSize(re *syntax.Regexp) int {
 	return bounded(size + 1)
 }
 
+// bounded counts any size past maxPatternProgram as maxPatternProgram+1.
 func bounded(size int) int { return min(size, maxPatternProgram+1) }

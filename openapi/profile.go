@@ -254,7 +254,7 @@ func (c *checker) param(at string, p map[string]any) (name, in string) {
 	c.schema(at+"/schema", p["schema"])
 	c.describe(at, p)
 	if schema, _ := p["schema"].(map[string]any); required && hasDefault(schema) {
-		c.fail(at, "a required param has no default; make it optional or drop the default")
+		c.fail(at, "a required parameter has no default; make it optional or drop the default")
 	}
 	c.flag(at+"/deprecated", p["deprecated"])
 	return name, in
