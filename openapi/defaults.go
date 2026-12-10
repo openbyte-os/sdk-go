@@ -2,9 +2,11 @@ package openapi
 
 import (
 	"encoding/json"
+	"math"
 	"math/big"
 	"reflect"
 	"slices"
+	"time"
 	"unicode/utf8"
 )
 
@@ -54,6 +56,9 @@ func (c *checker) stringValue(at string, value any, m map[string]any) {
 	if enum, isEnum := m["enum"].([]any); isEnum && !slices.Contains(enum, value) {
 		c.fail(at, "%q is not one of the enum's values", shown(text))
 	}
+	if format, _ := m["format"].(string); format == "time" && !isTime(text) {
+		c.fail(at, "is not a time, as RFC 3339 writes one: 15:04:05Z")
+	}
 	length := float64(utf8.RuneCountInString(text))
 	if low := numberOf(m["minLength"]); low != nil && length < *low {
 		c.fail(at, "is shorter than minLength")
@@ -79,6 +84,11 @@ func (c *checker) numberValue(at, typ string, value any, m map[string]any) {
 		c.fail(at, "is not a number")
 		return
 	}
+	if enum, isEnum := m["enum"].([]any); isEnum && !slices.Contains(enum, value) {
+		c.fail(at, "%s is not one of the enum's values", number)
+	}
+	format, _ := m["format"].(string)
+	c.withinFormat(at, format, number)
 	if typ == "integer" && !exact.IsInt() {
 		c.fail(at, "is not a whole number")
 	}
@@ -114,4 +124,26 @@ func numberOf(v any) *float64 {
 		return nil
 	}
 	return &f
+}
+
+// formatRanges are the values each sized integer format holds.
+var formatRanges = map[string][2]*big.Rat{
+	"int32": {new(big.Rat).SetInt64(math.MinInt32), new(big.Rat).SetInt64(math.MaxInt32)},
+	"int64": {new(big.Rat).SetInt64(math.MinInt64), new(big.Rat).SetInt64(math.MaxInt64)},
+}
+
+// withinFormat checks a number is within its format's range, if it has one.
+func (c *checker) withinFormat(at, format string, number json.Number) {
+	bounds, sized := formatRanges[format]
+	exact, ok := new(big.Rat).SetString(string(number))
+	if sized && ok && (exact.Cmp(bounds[0]) < 0 || exact.Cmp(bounds[1]) > 0) {
+		c.fail(at, "is outside %s", format)
+	}
+}
+
+// isTime reports whether text is a time as RFC 3339 writes one, a
+// full-time: 15:04:05Z or 15:04:05.5+01:00.
+func isTime(text string) bool {
+	_, err := time.Parse("15:04:05Z07:00", text)
+	return err == nil
 }

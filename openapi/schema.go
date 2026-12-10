@@ -18,9 +18,12 @@ const (
 
 // formats are the string formats of the profile.
 var formats = []string{
-	"id", "date-time", "date", "currency", "country", "language",
+	"id", "date-time", "date", "time", "currency", "country", "language",
 	"email", "uuid", "uri", "hostname", "ip", "phone", "slug", "alphanumeric", "numeric", "plain",
 }
+
+// numberFormats are the formats of each number type.
+var numberFormats = map[string][]string{"integer": {"int32", "int64"}, "number": {"float", "double"}}
 
 // checker checks a served document's values against the profile.
 type checker struct {
@@ -45,8 +48,9 @@ type checker struct {
 	uses  map[string]map[string]string
 	// patterns are the patterns already read.
 	patterns map[string]*pattern
-	// usedShared are the shared responses an operation uses.
-	usedShared map[string]bool
+	// usedShared are the shared responses an operation uses, and usedTags
+	// the tags one names.
+	usedShared, usedTags map[string]bool
 }
 
 // maxDepth bounds how deep a schema nests, variants included, far past any
@@ -315,7 +319,7 @@ func (c *checker) schema(at string, v any) {
 		return
 	}
 	c.text(at+"/description", m["description"])
-	annotations := []string{"type", "description", "deprecated", "default", "examples"}
+	annotations := []string{"type", "title", "description", "externalDocs", "deprecated", "default", "examples"}
 	scalar := slices.Concat(annotations, []string{"const"})
 	switch typ := c.checkType(at, m["type"]); typ {
 	case "string":
@@ -323,8 +327,8 @@ func (c *checker) schema(at string, v any) {
 		c.stringSchema(at, m)
 		c.checkValues(at, typ, m)
 	case "integer", "number":
-		c.allowKeys(at, m, append(scalar, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
-		c.numberSchema(at, m)
+		c.allowKeys(at, m, append(scalar, "format", "enum", "x-enum-descriptions", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
+		c.numberSchema(at, typ, m)
 		c.checkValues(at, typ, m)
 	case "boolean":
 		c.allowKeys(at, m, scalar...)
@@ -358,9 +362,11 @@ func (c *checker) ref(at string, m map[string]any) {
 	}
 }
 
-// annotate checks what any typed schema may carry: deprecation, a default
-// and one example.
+// annotate checks what any typed schema may carry: a title, a link to
+// documentation, deprecation, a default and one example.
 func (c *checker) annotate(at string, m map[string]any) {
+	c.text(at+"/title", m["title"])
+	c.externalDocs(at+"/externalDocs", m["externalDocs"])
 	c.flag(at+"/deprecated", m["deprecated"])
 	if examples := c.list(at+"/examples", m["examples"]); examples != nil && len(examples) != 1 {
 		c.fail(at+"/examples", "give one example")
@@ -410,10 +416,51 @@ func typeName(m map[string]any) string {
 	return ""
 }
 
-func (c *checker) numberSchema(at string, m map[string]any) {
-	c.bounds(at, m, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
+// numberBounds are a number schema's bounds.
+var numberBounds = []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
+
+func (c *checker) numberSchema(at, typ string, m map[string]any) {
+	c.bounds(at, m, numberBounds[0], numberBounds[1], numberBounds[2:]...)
 	if n := c.number(at+"/multipleOf", m["multipleOf"]); n != nil && *n <= 0 {
 		c.fail(at+"/multipleOf", "must be greater than 0")
+	}
+	format := c.text(at+"/format", m["format"])
+	if format != "" && !slices.Contains(numberFormats[typ], format) {
+		c.fail(at+"/format", "%s is not a format of %s: %s", shown(format), typ, strings.Join(numberFormats[typ], ", "))
+	}
+	for _, key := range numberBounds {
+		if bound, ok := m[key].(json.Number); ok {
+			c.withinFormat(at+"/"+key, format, bound)
+		}
+	}
+	values, isEnum := m["enum"]
+	if !isEnum {
+		c.noEnumDescriptions(at, m)
+		return
+	}
+	c.enumSchema(at, c.numberEnum(at, typ, values, m), m["x-enum-descriptions"])
+}
+
+// numberEnum is a number enum's values, each meeting the schema, as their
+// decimal text.
+func (c *checker) numberEnum(at, typ string, values any, m map[string]any) []string {
+	items := c.list(at+"/enum", values)
+	if !c.spendItems(at+"/enum", len(items)) {
+		return nil
+	}
+	listed := make([]string, 0, len(items))
+	for i, item := range items {
+		c.numberValue(fmt.Sprintf("%s/enum/%d", at, i), typ, item, m)
+		if number, ok := item.(json.Number); ok {
+			listed = append(listed, string(number))
+		}
+	}
+	return listed
+}
+
+func (c *checker) noEnumDescriptions(at string, m map[string]any) {
+	if _, ok := m["x-enum-descriptions"]; ok {
+		c.fail(at+"/x-enum-descriptions", "describes the values of an enum, which this is not")
 	}
 }
 
@@ -475,21 +522,19 @@ func (c *checker) stringSchema(at string, m map[string]any) {
 	}
 	values, isEnum := m["enum"]
 	if !isEnum {
-		if _, ok := m["x-enum-descriptions"]; ok {
-			c.fail(at+"/x-enum-descriptions", "describes the values of an enum, which this is not")
-		}
+		c.noEnumDescriptions(at, m)
 		return
 	}
 	if format != "" {
 		c.fail(at+"/format", "an enum's values are its format")
 	}
-	c.enumSchema(at, values, m["x-enum-descriptions"])
+	c.enumSchema(at, c.texts(at+"/enum", values), m["x-enum-descriptions"])
 }
 
-// enumSchema checks an enum's values and their x-enum-descriptions.
-func (c *checker) enumSchema(at string, values, described any) {
+// enumSchema checks an enum's values, as text, and their
+// x-enum-descriptions, keyed by that text.
+func (c *checker) enumSchema(at string, listed []string, described any) {
 	descriptions := c.object(at+"/x-enum-descriptions", orEmpty(described))
-	listed := c.texts(at+"/enum", values)
 	if len(listed) == 0 {
 		c.fail(at+"/enum", "an enum needs at least one value")
 	}
@@ -557,8 +602,10 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 // oneOf checks variants chosen by a discriminator. Each variant is an object
 // model, which the platform writes in place.
 func (c *checker) oneOf(at string, m map[string]any) {
-	c.allowKeys(at, m, "oneOf", "discriminator", "description")
+	c.allowKeys(at, m, "oneOf", "discriminator", "title", "description", "externalDocs")
+	c.text(at+"/title", m["title"])
 	c.text(at+"/description", m["description"])
+	c.externalDocs(at+"/externalDocs", m["externalDocs"])
 	d, ok := m["discriminator"].(map[string]any)
 	if !ok {
 		c.fail(at, "oneOf needs a discriminator, with propertyName and mapping")

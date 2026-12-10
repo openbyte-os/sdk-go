@@ -56,7 +56,7 @@ var operationKeys = func() []string {
 // checkDocument checks a served document's values against the profile.
 func checkDocument(doc map[string]any) (*Spec, error) {
 	c := &checker{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}, uses: map[string]map[string]string{},
-		patterns: map[string]*pattern{}, usedShared: map[string]bool{}}
+		patterns: map[string]*pattern{}, usedShared: map[string]bool{}, usedTags: map[string]bool{}}
 	spec := c.document(doc)
 	if err := c.errs.err(); err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func checkDocument(doc map[string]any) (*Spec, error) {
 }
 
 func (c *checker) document(doc map[string]any) *Spec {
-	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components")
+	c.allowKeys("#", doc, "openapi", "info", "servers", "paths", "components", "tags", "externalDocs")
 	if version := c.text("#/openapi", doc["openapi"]); !strings.HasPrefix(version, "3.1.") {
 		c.fail("#/openapi", "the document is OpenAPI 3.1, such as openapi: 3.1.0")
 	}
@@ -75,6 +75,8 @@ func (c *checker) document(doc map[string]any) *Spec {
 		return spec
 	}
 	c.checkModels(doc["components"])
+	c.externalDocs("#/externalDocs", doc["externalDocs"])
+	tags := c.tags(doc["tags"])
 	routes := map[string]string{}
 	paths := c.object("#/paths", doc["paths"])
 	for _, p := range slices.Sorted(maps.Keys(paths)) {
@@ -82,11 +84,13 @@ func (c *checker) document(doc map[string]any) *Spec {
 	}
 	c.keepServedModels()
 	c.keepUsedResponses()
+	c.keepUsedTags(tags)
 	return spec
 }
 
 func (c *checker) info(info map[string]any) *Spec {
-	c.allowKeys("#/info", info, "title", "version", BuiltKey)
+	c.allowKeys("#/info", info, "title", "version", BuiltKey, "summary", "description", "termsOfService", "contact", "license")
+	c.infoDocs(info)
 	spec := &Spec{
 		Title: c.text("#/info/title", info["title"]), Version: c.text("#/info/version", info["version"]),
 		Built: c.text("#/info/"+BuiltKey, info[BuiltKey]), Operations: map[string]Operation{},
@@ -170,10 +174,13 @@ func (c *checker) pathItem(spec *Spec, routes map[string]string, p string, item 
 }
 
 func (c *checker) operation(at, method, p string, op map[string]any) string {
-	c.allowKeys(at, op, append([]string{"operationId", "summary", "description", "tags", "deprecated", "parameters", "requestBody", "responses"}, Extensions...)...)
+	c.allowKeys(at, op, append([]string{"operationId", "summary", "description", "tags", "externalDocs", "deprecated", "parameters", "requestBody", "responses"}, Extensions...)...)
 	c.text(at+"/summary", op["summary"])
 	c.text(at+"/description", op["description"])
-	c.texts(at+"/tags", op["tags"])
+	c.externalDocs(at+"/externalDocs", op["externalDocs"])
+	for _, tag := range c.texts(at+"/tags", op["tags"]) {
+		c.usedTags[tag] = true
+	}
 	c.flag(at+"/deprecated", op["deprecated"])
 	c.texts(at+"/x-ob-permissions", op["x-ob-permissions"])
 	paginated := c.flag(at+"/x-ob-paginated", op["x-ob-paginated"])
@@ -323,7 +330,9 @@ func (c *checker) keepUsedResponses() {
 	}
 }
 
-// responses checks an operation's successes, its errors, and a page's 200.
+// responses checks an operation's successes, its errors, and a page's 200:
+// 2xx and 3xx are successes; 4xx, 5xx and default are errors, whose
+// descriptions list a 4xx's codes and may list the others'.
 func (c *checker) responses(at string, rs map[string]any, paginated bool) {
 	success, codes := false, map[string]bool{}
 	if !c.spendItems(at, len(rs)) {
@@ -337,16 +346,17 @@ func (c *checker) responses(at string, rs map[string]any, paginated bool) {
 		c.allowKeys(rAt, r, "description", "content")
 		description := c.text(rAt+"/description", r["description"])
 		code, _ := strconv.Atoi(status)
-		switch {
-		case len(status) != 3 || code < 200 || code > 499:
-			c.fail(at+"/"+status, "a response is keyed by its status: 2xx and 3xx for successes, 4xx for failures")
-		case code >= 400:
-			c.errorContent(rAt+"/content", r["content"])
-			c.errorCodes(rAt, description, codes)
-		default:
+		if len(status) == 3 && code >= 200 && code < 400 {
 			success = success || code < 300
 			c.payload(rAt+"/content", r["content"], status == "200" && paginated)
+			continue
 		}
+		if status != "default" && (len(status) != 3 || code < 400 || code > 599) {
+			c.fail(at+"/"+status, "a response is keyed by its status: 2xx and 3xx for successes, 4xx, 5xx or default for errors")
+			continue
+		}
+		c.errorContent(rAt+"/content", r["content"])
+		c.errorCodes(rAt, description, codes, code < 500 && status != "default")
 	}
 	if !success {
 		c.fail(at, "at least one 2xx response is required")
@@ -377,14 +387,14 @@ func (c *checker) response(at string, v any) (string, map[string]any) {
 	return componentResponses + name, c.object(componentResponses+name, c.shared[name])
 }
 
-// errorContent checks a 4xx response's content is the platform's
+// errorContent checks an error response's content is the platform's
 // ErrorEnvelope.
 func (c *checker) errorContent(at string, v any) {
 	content, _ := v.(map[string]any)
 	media, _ := content["application/json"].(map[string]any)
 	schema, _ := media["schema"].(map[string]any)
 	if ref := componentSchemas + ErrorEnvelopeName; len(content) != 1 || len(media) != 1 || len(schema) != 1 || schema["$ref"] != ref {
-		c.fail(at, "a 4xx response's content is the platform's error envelope: {application/json: {schema: {$ref: '%s'}}}", ref)
+		c.fail(at, "an error response's content is the platform's error envelope: {application/json: {schema: {$ref: '%s'}}}", ref)
 		return
 	}
 	c.platformUse(at, ErrorEnvelopeName)
@@ -449,9 +459,10 @@ func isRef(v any, ref string) bool {
 	return ok && len(m) == 1 && m["$ref"] == ref
 }
 
-// errorCodes checks the `code`: text lines of a 4xx response's description;
-// codes are those the operation has declared.
-func (c *checker) errorCodes(at, description string, codes map[string]bool) {
+// errorCodes checks the `code`: text lines of an error response's
+// description, each of which they all are when required; codes are those the
+// operation has declared.
+func (c *checker) errorCodes(at, description string, codes map[string]bool, required bool) {
 	lines := strings.Split(strings.TrimRight(description, "\n"), "\n")
 	if !c.spend(at, len(lines)) || !c.spendItems(at, len(lines)) {
 		return
@@ -459,6 +470,7 @@ func (c *checker) errorCodes(at, description string, codes map[string]bool) {
 	for _, line := range lines {
 		m := errorLine.FindStringSubmatch(line)
 		switch {
+		case m == nil && !required:
 		case m == nil:
 			c.fail(at+"/description", "list each error code on its own line, as `code`: when it is returned; %q is not one", shown(line))
 		case !snakeCase.MatchString(m[1]) || codes[m[1]]:
