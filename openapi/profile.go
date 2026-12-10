@@ -453,7 +453,7 @@ func isRef(v any, ref string) bool {
 // codes are those the operation has declared.
 func (c *checker) errorCodes(at, description string, codes map[string]bool) {
 	lines := strings.Split(strings.TrimRight(description, "\n"), "\n")
-	if !c.spend(at, len(lines)) {
+	if !c.spend(at, len(lines)) || !c.spendItems(at, len(lines)) {
 		return
 	}
 	for _, line := range lines {

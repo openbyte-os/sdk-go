@@ -122,6 +122,16 @@ func TestCheckChargesPropertiesAtTheDepthBound(t *testing.T) {
 	})
 }
 
+// A 4xx's many bad lines under a long path cost their location.
+func TestCheckChargesErrorLinesTheirLocation(t *testing.T) {
+	long := "/v1/" + strings.Repeat("a", 240)
+	doc := strings.Replace(servedThings, "paths:\n", "paths:\n  "+long+":\n    get:\n      operationId: getLong\n      responses:\n        \"204\": {description: Done.}\n        \"404\":\n          description: |-\n"+strings.Repeat("            x\n", 70_000)+"          content: {application/json: {schema: {$ref: \"#/components/schemas/ErrorEnvelope\"}}}\n", 1)
+	if len(doc) > MaxSize {
+		t.Fatalf("%d bytes, over the cap", len(doc))
+	}
+	measured(t, 500*time.Millisecond, 300, func() { refuses(t, doc, "the definition is too large") })
+}
+
 // A long name is cut short where a refusal names it.
 func TestCheckCutsALongNameItEchoes(t *testing.T) {
 	long := strings.Repeat("r", 500<<10)
