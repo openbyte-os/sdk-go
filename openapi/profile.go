@@ -356,7 +356,8 @@ func (c *checker) responses(at string, rs map[string]any, paginated bool) {
 			continue
 		}
 		c.errorContent(rAt+"/content", r["content"])
-		c.errorCodes(rAt, description, codes, code < 500 && status != "default")
+		clientError := status != "default" && code < 500
+		c.errorCodes(rAt, description, codes, clientError)
 	}
 	if !success {
 		c.fail(at, "at least one 2xx response is required")
@@ -460,8 +461,8 @@ func isRef(v any, ref string) bool {
 }
 
 // errorCodes checks the `code`: text lines of an error response's
-// description, each of which they all are when required; codes are those the
-// operation has declared.
+// description, every line one when required; codes are those the operation
+// has already declared.
 func (c *checker) errorCodes(at, description string, codes map[string]bool, required bool) {
 	lines := strings.Split(strings.TrimRight(description, "\n"), "\n")
 	if !c.spend(at, len(lines)) || !c.spendItems(at, len(lines)) {

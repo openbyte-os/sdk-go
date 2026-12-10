@@ -420,7 +420,7 @@ func typeName(m map[string]any) string {
 var numberBounds = []string{"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"}
 
 func (c *checker) numberSchema(at, typ string, m map[string]any) {
-	c.bounds(at, m, numberBounds[0], numberBounds[1], numberBounds[2:]...)
+	c.bounds(at, m, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum")
 	if n := c.number(at+"/multipleOf", m["multipleOf"]); n != nil && *n <= 0 {
 		c.fail(at+"/multipleOf", "must be greater than 0")
 	}
@@ -433,24 +433,27 @@ func (c *checker) numberSchema(at, typ string, m map[string]any) {
 			c.withinFormat(at+"/"+key, format, bound)
 		}
 	}
-	values, isEnum := m["enum"]
-	if !isEnum {
+	if _, isEnum := m["enum"]; !isEnum {
 		c.noEnumDescriptions(at, m)
 		return
 	}
-	c.enumSchema(at, c.numberEnum(at, typ, values, m), m["x-enum-descriptions"])
+	c.enumSchema(at, c.numberEnum(at, typ, m), m["x-enum-descriptions"])
 }
 
 // numberEnum is a number enum's values, each meeting the schema, as their
 // decimal text.
-func (c *checker) numberEnum(at, typ string, values any, m map[string]any) []string {
-	items := c.list(at+"/enum", values)
+func (c *checker) numberEnum(at, typ string, m map[string]any) []string {
+	items := c.list(at+"/enum", m["enum"])
 	if !c.spendItems(at+"/enum", len(items)) {
 		return nil
 	}
+	// Each value is one of the enum, so it is checked against the rest of the
+	// schema; against the enum, each would be compared with all the others.
+	rest := maps.Clone(m)
+	delete(rest, "enum")
 	listed := make([]string, 0, len(items))
 	for i, item := range items {
-		c.numberValue(fmt.Sprintf("%s/enum/%d", at, i), typ, item, m)
+		c.numberValue(fmt.Sprintf("%s/enum/%d", at, i), typ, item, rest)
 		if number, ok := item.(json.Number); ok {
 			listed = append(listed, string(number))
 		}

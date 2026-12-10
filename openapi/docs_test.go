@@ -1,8 +1,10 @@
 package openapi
 
 import (
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 )
 
 const (
@@ -57,37 +59,69 @@ func TestCheckRefusesWhatTheSmallGapsRule(t *testing.T) {
 		edits []string
 		want  string
 	}{
-		"an integer enum value out of bounds": {field("{type: integer, minimum: 1, enum: [0, 1]}"), "f/enum/0: is outside its minimum"},
-		"an integer enum fraction":            {field("{type: integer, enum: [1.5]}"), "f/enum/0: is not a whole number"},
-		"an enum value of another type":       {field("{type: integer, enum: [a]}"), "f/enum/0: is not a number"},
-		"a number enum value twice":           {field("{type: number, enum: [1, 1]}"), "enum values are unique"},
-		"a default outside a number enum":     {field("{type: integer, enum: [1, 2], default: 3}"), "f/default: 3 is not one of the enum's values"},
-		"a description of no number value":    {field("{type: integer, enum: [1], x-enum-descriptions: {\"2\": Two.}}"), "describes no value of the enum"},
-		"descriptions without a number enum":  {field("{type: integer, x-enum-descriptions: {\"2\": Two.}}"), "describes the values of an enum, which this is not"},
-		"an int32 bound past its range":       {field("{type: integer, format: int32, maximum: 3000000000}"), "f/maximum: is outside int32"},
-		"an int32 default past its range":     {field("{type: integer, format: int32, default: -2147483649}"), "f/default: is outside int32"},
-		"an int64 on a number":                {field("{type: number, format: int64}"), "f/format: int64 is not a format of number: float, double"},
-		"a float on an integer":               {field("{type: integer, format: float}"), "f/format: float is not a format of integer: int32, int64"},
-		"time on an integer":                  {field("{type: integer, format: time}"), "is not a format of integer"},
-		"a time default that isn't one":       {field("{type: string, format: time, default: noon}"), "f/default: is not a time"},
-		"a title that isn't text":             {field("{type: string, title: 5}"), "f/title: must be a string"},
-		"externalDocs without a url":          {field("{type: string, externalDocs: {description: More.}}"), "externalDocs needs a url"},
-		"a $ref with a title":                 {[]string{"data: {$ref: \"#/components/schemas/Thing\"}", "data: {$ref: \"#/components/schemas/Thing\", title: T}"}, "title is not supported here"},
-		"a 5xx with a success envelope":       {[]string{notFound, notFound + `        "500": {description: Broken., content: {application/json: {schema: {type: object}}}}` + "\n"}, "500/content: an error response's content is the platform's error envelope"},
-		"a default response with no content":  {[]string{notFound, notFound + "        default: {description: Broken.}\n"}, "default/content: an error response's content is the platform's error envelope"},
-		"a 4xx description of prose":          {[]string{"There is no thing with that ID.", "There is no thing with that ID.\\nTry another."}, "list each error code on its own line"},
-		"a 5xx code that isn't snake_case":    {[]string{notFound, notFound + `        "500": {description: "` + "`Broken`" + `: Down.", ` + errorBody + "}\n"}, "error code Broken: codes are unique snake_case words"},
-		"a contact key it has no place for":   {info("  contact: {name: Team, phone: \"1\"}\n"), "#/info/contact: phone is not supported here"},
-		"a license key it has no place for":   {info("  license: {name: MIT, year: \"2026\"}\n"), "#/info/license: year is not supported here"},
-		"a license without a name":            {info("  license: {identifier: MIT}\n"), "#/info/license: a license needs a name"},
-		"a license identifier and url":        {info("  license: {name: MIT, identifier: MIT, url: https://example.com}\n"), "takes an identifier or a url, not both"},
-		"a tag no operation uses":             {[]string{"servers:\n", "tags: [{name: things}, {name: spare}]\nservers:\n"}, "#/tags: tag spare: no operation uses it"},
-		"a tag listed twice":                  {[]string{"servers:\n", "tags: [{name: things}, {name: things}]\nservers:\n"}, "#/tags/1/name: tag things is listed twice"},
-		"a tag without a name":                {[]string{"servers:\n", "tags: [{name: things}, {description: D.}]\nservers:\n"}, "#/tags/1: a tag needs a name"},
-		"a tag key it has no place for":       {[]string{"servers:\n", "tags: [{name: things, colour: red}]\nservers:\n"}, "colour is not supported here"},
+		"an integer enum value out of bounds":  {field("{type: integer, minimum: 1, enum: [0, 1]}"), "f/enum/0: is outside its minimum"},
+		"an integer enum fraction":             {field("{type: integer, enum: [1.5]}"), "f/enum/0: is not a whole number"},
+		"an enum value of another type":        {field("{type: integer, enum: [a]}"), "f/enum/0: is not a number"},
+		"a number enum value twice":            {field("{type: number, enum: [1, 1]}"), "enum values are unique"},
+		"a default outside a number enum":      {field("{type: integer, enum: [1, 2], default: 3}"), "f/default: 3 is not one of the enum's values"},
+		"a description of no number value":     {field("{type: integer, enum: [1], x-enum-descriptions: {\"2\": Two.}}"), "describes no value of the enum"},
+		"descriptions without a number enum":   {field("{type: integer, x-enum-descriptions: {\"2\": Two.}}"), "describes the values of an enum, which this is not"},
+		"an int32 bound past its range":        {field("{type: integer, format: int32, maximum: 3000000000}"), "f/maximum: is outside int32"},
+		"an int32 default past its range":      {field("{type: integer, format: int32, default: -2147483649}"), "f/default: is outside int32"},
+		"an int64 on a number":                 {field("{type: number, format: int64}"), "f/format: int64 is not a format of number: float, double"},
+		"a float on an integer":                {field("{type: integer, format: float}"), "f/format: float is not a format of integer: int32, int64"},
+		"time on an integer":                   {field("{type: integer, format: time}"), "is not a format of integer"},
+		"a time default that isn't one":        {field("{type: string, format: time, default: noon}"), "f/default: is not a time"},
+		"a title that isn't text":              {field("{type: string, title: 5}"), "f/title: must be a string"},
+		"externalDocs without a url":           {field("{type: string, externalDocs: {description: More.}}"), "externalDocs needs a url"},
+		"a $ref with a title":                  {[]string{"data: {$ref: \"#/components/schemas/Thing\"}", "data: {$ref: \"#/components/schemas/Thing\", title: T}"}, "title is not supported here"},
+		"a 5xx with a success envelope":        {[]string{notFound, notFound + `        "500": {description: Broken., content: {application/json: {schema: {type: object}}}}` + "\n"}, "500/content: an error response's content is the platform's error envelope"},
+		"a default response with no content":   {[]string{notFound, notFound + "        default: {description: Broken.}\n"}, "default/content: an error response's content is the platform's error envelope"},
+		"a 4xx description of prose":           {[]string{"There is no thing with that ID.", "There is no thing with that ID.\\nTry another."}, "list each error code on its own line"},
+		"a 5xx code that isn't snake_case":     {[]string{notFound, notFound + `        "500": {description: "` + "`Broken`" + `: Down.", ` + errorBody + "}\n"}, "error code Broken: codes are unique snake_case words"},
+		"a contact key it has no place for":    {info("  contact: {name: Team, phone: \"1\"}\n"), "#/info/contact: phone is not supported here"},
+		"a license key it has no place for":    {info("  license: {name: MIT, year: \"2026\"}\n"), "#/info/license: year is not supported here"},
+		"a license without a name":             {info("  license: {identifier: MIT}\n"), "#/info/license: a license needs a name"},
+		"a license identifier and url":         {info("  license: {name: MIT, identifier: MIT, url: https://example.com}\n"), "takes an identifier or a url, not both"},
+		"a tag no operation uses":              {[]string{"servers:\n", "tags: [{name: things}, {name: spare}]\nservers:\n"}, "#/tags: tag spare: no operation uses it"},
+		"a tag listed twice":                   {[]string{"servers:\n", "tags: [{name: things}, {name: things}]\nservers:\n"}, "#/tags/1/name: tag things is listed twice"},
+		"a tag without a name":                 {[]string{"servers:\n", "tags: [{name: things}, {description: D.}]\nservers:\n"}, "#/tags/1: a tag needs a name"},
+		"a link that isn't http":               {info("  termsOfService: \"javascript:alert(1)\"\n"), "#/info/termsOfService: is an absolute http or https URL"},
+		"a link without a host":                {info("  contact: {url: \"https:/nohost\"}\n"), "#/info/contact/url: is an absolute http or https URL"},
+		"a relative link":                      {info("  contact: {url: /about}\n"), "#/info/contact/url: is an absolute http or https URL"},
+		"a license link that isn't http":       {info("  license: {name: MIT, url: \"ftp://example.com\"}\n"), "#/info/license/url: is an absolute http or https URL"},
+		"an externalDocs link that isn't http": {field("{type: string, externalDocs: {url: \"javascript:x\"}}"), "f/externalDocs/url: is an absolute http or https URL"},
+		"an email that isn't one":              {info("  contact: {email: \"Team <team@example.com>\"}\n"), "#/info/contact/email: is an email address"},
+		"a time with a one-digit hour":         {field("{type: string, format: time, default: \"1:04:05Z\"}"), "f/default: is not a time"},
+		"a time with a comma":                  {field("{type: string, format: time, default: \"15:04:05,5Z\"}"), "f/default: is not a time"},
+		"a tag key it has no place for":        {[]string{"servers:\n", "tags: [{name: things, colour: red}]\nservers:\n"}, "colour is not supported here"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuses(t, edited(t, c.edits...), c.want)
 		})
+	}
+}
+
+// A tag without a name is refused once, as that.
+func TestCheckRefusesANamelessTagOnce(t *testing.T) {
+	_, err := Check([]byte(edited(t, "servers:\n", "tags: [{name: things}, {description: D.}]\nservers:\n")))
+	if err == nil || strings.Contains(err.Error(), "no operation uses it") {
+		t.Errorf("got %v", err)
+	}
+}
+
+// A number enum is checked in time linear in its values.
+func TestCheckReadsALargeNumberEnumQuickly(t *testing.T) {
+	values := make([]string, 120000)
+	for i := range values {
+		values[i] = strconv.Itoa(i)
+	}
+	doc := edited(t, sizeLine, "        size: {type: integer, enum: ["+strings.Join(values, ", ")+"]}\n")
+	start := time.Now()
+	if _, err := Check([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+	if took := time.Since(start); took > 3*time.Second {
+		t.Errorf("took %v", took)
 	}
 }
