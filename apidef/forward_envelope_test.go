@@ -135,11 +135,11 @@ func TestAnOverlongNextCursorIsTheAppsFault(t *testing.T) {
 	pageWithCursor := func(n int) *BackendReply {
 		return jsonReply(200, `{"data": [], "meta": {"has_more": true, "next_cursor": "`+strings.Repeat("c", n)+`"}}`)
 	}
-	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(maxCursorLength)); err != nil {
-		t.Fatalf("a cursor of %d bytes: %v", maxCursorLength, err)
+	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(1024)); err != nil {
+		t.Fatalf("a cursor of 1 KiB: %v", err)
 	}
-	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(maxCursorLength+1)); err == nil || PublicError(err).Code != CodeUpstreamError {
-		t.Fatalf("a cursor over %d bytes: %v", maxCursorLength, err)
+	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(1025)); err == nil || PublicError(err).Code != CodeUpstreamError {
+		t.Fatalf("a cursor over 1 KiB: %v", err)
 	}
 }
 
@@ -159,19 +159,12 @@ func TestAnUnwrappedPagesCursorIsText(t *testing.T) {
 	}
 }
 
-func TestTheCursorCapIsOneKiB(t *testing.T) {
-	if maxCursorLength != 1024 {
-		t.Fatalf("the cursor cap is %d bytes", maxCursorLength)
-	}
-}
-
-// Anything after the one JSON value, a stray bracket included, makes a body
-// not JSON: an app's answer is the app's fault, and a caller's request is
-// refused before it reaches the app.
+// A stray closing bracket after the value counts as more content.
 func TestABodyIsOneJSONValue(t *testing.T) {
 	get := &Request{Path: map[string]string{"id": "of_1"}}
+	answer := `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`
 	for _, trailing := range []string{"}", "]", ` {}`, ` "x"`, ` 1`} {
-		reply := jsonReply(200, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`+trailing)
+		reply := jsonReply(200, answer+trailing)
 		if _, err := forwardEnveloped(t, "getOffer", get, reply); err == nil || PublicError(err).Code != CodeUpstreamError {
 			t.Errorf("an answer followed by %s: %v", trailing, err)
 		}
@@ -181,7 +174,7 @@ func TestABodyIsOneJSONValue(t *testing.T) {
 			t.Errorf("a request followed by %s: %v, %d calls", trailing, err, len(calls))
 		}
 	}
-	res, err := forwardEnveloped(t, "getOffer", get, jsonReply(200, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`+" \n\t"))
+	res, err := forwardEnveloped(t, "getOffer", get, jsonReply(200, answer+" \n\t"))
 	if err != nil || res.Status != 200 {
 		t.Errorf("an answer followed by white space: %v", err)
 	}
