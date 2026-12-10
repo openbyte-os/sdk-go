@@ -1,0 +1,24 @@
+components:
+  schemas:
+    Meta:
+      type: object
+      description: The platform's details of a call, which the gateway writes.
+    PageMeta:
+      type: object
+      description: Where a page sits in the list it is from.
+      required: [has_more]
+      properties:
+        has_more: {type: boolean, description: Whether a page follows this one.}
+        next_cursor: {type: [string, "null"], description: "The cursor to the next page, null on the last."}
+    ErrorEnvelope:
+      type: object
+      description: The body of a failed call.
+      required: [error, meta]
+      properties:
+        error:
+          type: object
+          required: [code]
+          properties:
+            code: {type: string, description: "Which failure it is: one of the operation's error codes."}
+            message: {type: string, description: Detail for a person to read.}
+        meta: {$ref: "#/components/schemas/Meta"}
