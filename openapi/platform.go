@@ -1,7 +1,7 @@
 package openapi
 
 import (
-	_ "embed"
+	"embed"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -17,8 +17,16 @@ const (
 // platformModels are the envelope's models, which only the envelope holds.
 var platformModels = []string{MetaName, PageMetaName, ErrorEnvelopeName}
 
-// Platform is the platform's file of its envelope models, as an OpenAPI
+// PlatformFile is the platform's file of its envelope models, as an OpenAPI
 // document's components, for an app's served document to hold unchanged.
+const PlatformFile = "platform.yaml"
+
+// PlatformFiles holds PlatformFile, for an app's API files to $ref.
+//
+//go:embed platform.yaml
+var PlatformFiles embed.FS
+
+// Platform is PlatformFile's content.
 //
 //go:embed platform.yaml
 var Platform []byte
