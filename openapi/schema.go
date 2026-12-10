@@ -573,7 +573,13 @@ func (c *checker) mapBounds(at string, m map[string]any) {
 			c.fail(at+"/"+key, "is a whole number, 0 or more")
 		}
 	}
-	c.bounds(at, m, mapBoundKeys[0], mapBoundKeys[1])
+	c.bounds(at, m, "minProperties", "maxProperties")
+	c.entryCountsWithin(at, m)
+}
+
+// entryCountsWithin checks a map's default and example hold a count of
+// entries within its bounds.
+func (c *checker) entryCountsWithin(at string, m map[string]any) {
 	values := slices.Clone(c.list(at+"/examples", m["examples"]))
 	if def, ok := m["default"]; ok {
 		values = append(values, def)
@@ -581,8 +587,11 @@ func (c *checker) mapBounds(at string, m map[string]any) {
 	low, high := numberOf(m["minProperties"]), numberOf(m["maxProperties"])
 	for _, value := range values {
 		entries, isMap := value.(map[string]any)
+		if !isMap {
+			continue
+		}
 		count := float64(len(entries))
-		if isMap && (low != nil && count < *low || high != nil && count > *high) {
+		if low != nil && count < *low || high != nil && count > *high {
 			c.fail(at, "a default or example holds a count of entries outside minProperties and maxProperties")
 		}
 	}
