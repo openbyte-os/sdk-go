@@ -16,8 +16,8 @@ func (c *checker) checkValues(at, typ string, m map[string]any) {
 			c.checkValue(at+"/"+key, typ, value, m)
 		}
 	}
-	value, hasDefault := m["default"]
-	if want, hasConst := m["const"]; hasDefault && hasConst && !reflect.DeepEqual(value, want) {
+	def, hasDefault := m["default"]
+	if constant, hasConst := m["const"]; hasDefault && hasConst && !reflect.DeepEqual(def, constant) {
 		c.fail(at+"/default", "is not the const")
 	}
 }
