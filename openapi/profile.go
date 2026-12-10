@@ -19,6 +19,8 @@ var (
 	pascalCase  = regexp.MustCompile(`^[A-Z][a-zA-Z0-9]*$`)
 	headerName  = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]*$`)
 	placeholder = regexp.MustCompile(`\{([^/{}]+)\}`)
+	// wholePlaceholder is a path segment that is a placeholder alone.
+	wholePlaceholder = regexp.MustCompile(`^\{[^/{}]+\}$`)
 	// errorLine is one error code of a 4xx response's description: `code`: text.
 	errorLine = regexp.MustCompile("^`([^`]+)`: (.+)$")
 )
@@ -50,7 +52,7 @@ var operationKeys = func() []string {
 // checkDocument checks a served document's values against the profile.
 func checkDocument(doc map[string]any) (*Spec, error) {
 	c := &checker{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}, uses: map[string]map[string]string{},
-		patterns: map[string]string{}, usedShared: map[string]bool{}}
+		patterns: map[string]*pattern{}, usedShared: map[string]bool{}}
 	spec := c.document(doc)
 	if err := c.errs.err(); err != nil {
 		return nil, err
@@ -122,11 +124,16 @@ func validBasePath(path string) bool {
 }
 
 // validPath reports whether p is an operation's path: absolute, of plain
-// segments and {name} placeholders.
+// segments and {name} placeholders, each a whole segment.
 func validPath(p string) bool {
 	segments := strings.Split(strings.TrimPrefix(p, "/"), "/")
+	for _, segment := range segments {
+		if strings.ContainsAny(segment, "{}") && !wholePlaceholder.MatchString(segment) {
+			return false
+		}
+	}
 	return strings.HasPrefix(p, "/") && !strings.ContainsAny(p, "?#\\% \t\r\n") && !slices.Contains(segments, "..") && !slices.Contains(segments, "") &&
-		!slices.Contains(segments, ".") && !strings.ContainsAny(placeholder.ReplaceAllString(p, "x"), "{}")
+		!slices.Contains(segments, ".")
 }
 
 // pathItem checks a path's operations; routes are those already served, by
@@ -148,9 +155,9 @@ func (c *checker) pathItem(spec *Spec, routes map[string]string, p string, item 
 		switch {
 		case id == "":
 		case spec.Operations[id] != (Operation{}):
-			c.fail(opAt, "operationId %s is used twice", id)
+			c.fail(opAt, "operationId %s is used twice", shown(id))
 		case routes[route] != "":
-			c.fail(opAt, "%s %s is already served by %s", Methods[i], p, routes[route])
+			c.fail(opAt, "%s %s is already served by %s", Methods[i], shown(p), shown(routes[route]))
 		default:
 			spec.Operations[id] = Operation{Method: Methods[i], Path: p}
 			routes[route] = id
@@ -191,12 +198,16 @@ func (c *checker) operation(at, method, p string, op map[string]any) string {
 // are its path parameters.
 func (c *checker) params(at, p string, paginated bool, v any) {
 	seen, inPath, inQuery := map[string]bool{}, map[string]bool{}, map[string]bool{}
-	for i, raw := range c.list(at+"/parameters", v) {
+	params := c.list(at+"/parameters", v)
+	if !c.spendItems(at, len(params)) {
+		return
+	}
+	for i, raw := range params {
 		paramAt := fmt.Sprintf("%s/parameters/%d", at, i)
 		name, in := c.param(paramAt, c.object(paramAt, raw))
 		key := strings.ToLower(in + "." + name)
 		if seen[key] {
-			c.fail(paramAt, "%s.%s is declared twice", in, name)
+			c.fail(paramAt, "%s.%s is declared twice", shown(in), shown(name))
 		}
 		seen[key] = true
 		inPath[name] = inPath[name] || in == "path"
@@ -204,13 +215,13 @@ func (c *checker) params(at, p string, paginated bool, v any) {
 	}
 	for _, match := range placeholder.FindAllStringSubmatch(p, -1) {
 		if !inPath[match[1]] {
-			c.fail(at, "path placeholder {%s} needs a path parameter", match[1])
+			c.fail(at, "path placeholder {%s} needs a path parameter", shown(match[1]))
 		}
 		delete(inPath, match[1])
 	}
 	for _, name := range slices.Sorted(maps.Keys(inPath)) {
 		if inPath[name] {
-			c.fail(at+"/parameters", "path parameter %s is not a placeholder in %s", name, p)
+			c.fail(at+"/parameters", "path parameter %s is not a placeholder in %s", shown(name), shown(p))
 		}
 	}
 	for _, name := range []string{ParamLimit, ParamCursor} {
@@ -242,7 +253,7 @@ func (c *checker) param(at string, p map[string]any) (name, in string) {
 	}
 	c.schema(at+"/schema", p["schema"])
 	c.describe(at, p)
-	if schema, _ := p["schema"].(map[string]any); required && schema["default"] != nil {
+	if schema, _ := p["schema"].(map[string]any); required && hasDefault(schema) {
 		c.fail(at, "a required param has no default; make it optional or drop the default")
 	}
 	c.flag(at+"/deprecated", p["deprecated"])
@@ -301,7 +312,7 @@ func (c *checker) media(at string, v any) map[string]any {
 func (c *checker) keepUsedResponses() {
 	for _, name := range slices.Sorted(maps.Keys(c.shared)) {
 		if !c.usedShared[name] {
-			c.fail(componentResponses+name, "shared response %s: no operation uses it; use it or remove it", name)
+			c.fail(componentResponses+name, "shared response %s: no operation uses it; use it or remove it", shown(name))
 		}
 	}
 }
@@ -309,6 +320,9 @@ func (c *checker) keepUsedResponses() {
 // responses checks an operation's successes, its errors, and a page's 200.
 func (c *checker) responses(at string, rs map[string]any, paginated bool) {
 	success, codes := false, map[string]bool{}
+	if !c.spendItems(at, len(rs)) {
+		return
+	}
 	for _, status := range slices.Sorted(maps.Keys(rs)) {
 		rAt, r := c.response(at+"/"+status, rs[status])
 		if r == nil {

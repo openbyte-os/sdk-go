@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"maps"
 	"reflect"
-	"regexp/syntax"
 	"slices"
 	"strings"
 )
@@ -44,43 +43,10 @@ type checker struct {
 	// the models each owner names, with where it first does.
 	owner string
 	uses  map[string]map[string]string
-	// patterns are the problems of each pattern already read, "" for none.
-	patterns map[string]string
+	// patterns are the patterns already read.
+	patterns map[string]*pattern
 	// usedShared are the shared responses an operation uses.
 	usedShared map[string]bool
-}
-
-// maxPattern bounds a pattern's length, and maxPatternProgram what it
-// compiles to: a short pattern of nested counts can compile to millions of
-// instructions.
-const (
-	maxPattern        = 512
-	maxPatternProgram = 10000
-)
-
-// instructionsPerValue is how many of a pattern's instructions cost as much
-// as a value, so many distinct patterns spend the budget as their compiling
-// costs.
-const instructionsPerValue = 10
-
-// patternProblem is what is wrong with a pattern at, or "". Each distinct
-// pattern is compiled once.
-func (c *checker) patternProblem(at, pattern string) string {
-	if problem, seen := c.patterns[pattern]; seen {
-		return problem
-	}
-	problem := ""
-	if len(pattern) > maxPattern {
-		problem = fmt.Sprintf("a pattern is at most %d bytes", maxPattern)
-	} else if parsed, err := syntax.Parse(pattern, syntax.Perl); err != nil {
-		problem = fmt.Sprintf("is not a regular expression: %v", err)
-	} else if program, err := syntax.Compile(parsed.Simplify()); err != nil || len(program.Inst) > maxPatternProgram {
-		problem = fmt.Sprintf("is too complex a regular expression: at most %d instructions", maxPatternProgram)
-	} else {
-		c.spend(at, len(program.Inst)/instructionsPerValue)
-	}
-	c.patterns[pattern] = problem
-	return problem
 }
 
 // maxDepth bounds how deep a schema nests, variants included, far past any
@@ -156,6 +122,12 @@ func valueCost(v any) int {
 	return cost
 }
 
+// spendItems spends what n items of a list at cost, as each item's location
+// copies the list's, so a long one costs as a long string does.
+func (c *checker) spendItems(at string, n int) bool {
+	return c.spend(at, n*(len(at)/stringBytes))
+}
+
 func (c *checker) fail(at, format string, args ...any) {
 	if len(c.errs.errs) >= maxProblems {
 		c.errs.more++
@@ -166,8 +138,7 @@ func (c *checker) fail(at, format string, args ...any) {
 
 // docsExtension reports whether k is an x- key for the docs alone.
 func docsExtension(k string) bool {
-	k = strings.ToLower(k)
-	return strings.HasPrefix(k, "x-") && !strings.HasPrefix(k, "x-ob-")
+	return strings.HasPrefix(k, "x-") && !strings.HasPrefix(strings.ToLower(k), "x-ob-")
 }
 
 // allowKeys refuses each key of m that allowed doesn't name, apart from x-
@@ -236,9 +207,7 @@ func (c *checker) number(at string, v any) *float64 {
 
 func (c *checker) texts(at string, v any) []string {
 	items := c.list(at, v)
-	// Each item's location copies the list's, so a long one costs as a long
-	// string does.
-	if !c.spend(at, len(items)*(len(at)/stringBytes)) {
+	if !c.spendItems(at, len(items)) {
 		return nil
 	}
 	out := make([]string, len(items))
@@ -246,6 +215,12 @@ func (c *checker) texts(at string, v any) []string {
 		out[i] = c.text(fmt.Sprintf("%s/%d", at, i), item)
 	}
 	return out
+}
+
+// hasDefault reports whether a schema sets a default, null included.
+func hasDefault(schema map[string]any) bool {
+	_, ok := schema["default"]
+	return ok
 }
 
 func orEmpty(v any) any {
@@ -312,7 +287,7 @@ func (c *checker) keepServedModels() {
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.models)) {
 		if _, ok := used[name]; !ok && !slices.Contains(platformModels, name) && !c.variants[name] {
-			c.fail(componentSchemas+name, "model %s: no operation uses it; use it or remove it", name)
+			c.fail(componentSchemas+name, "model %s: no operation uses it; use it or remove it", shown(name))
 		}
 	}
 }
@@ -347,11 +322,14 @@ func (c *checker) schema(at string, v any) {
 	case "string":
 		c.allowKeys(at, m, append(annotations, "format", "enum", "x-enum-descriptions", "minLength", "maxLength", "pattern")...)
 		c.stringSchema(at, m)
+		c.checkDefault(at, typ, m)
 	case "integer", "number":
 		c.allowKeys(at, m, append(annotations, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
 		c.numberSchema(at, m)
+		c.checkDefault(at, typ, m)
 	case "boolean":
 		c.allowKeys(at, m, annotations...)
+		c.checkDefault(at, typ, m)
 	case "array":
 		c.allowKeys(at, m, append(annotations, "items", "minItems", "maxItems", "uniqueItems")...)
 		c.arraySchema(at, m)
@@ -398,6 +376,9 @@ func (c *checker) checkType(at string, v any) string {
 	case []any:
 		var types []string
 		nullable := false
+		if !c.spendItems(at, len(t)) {
+			return ""
+		}
 		for _, item := range t {
 			if name := c.text(at+"/type", item); name == "null" {
 				nullable = true
@@ -484,8 +465,8 @@ func (c *checker) isScalar(v any) bool {
 
 func (c *checker) stringSchema(at string, m map[string]any) {
 	if pattern := c.text(at+"/pattern", m["pattern"]); pattern != "" {
-		if problem := c.patternProblem(at+"/pattern", pattern); problem != "" {
-			c.fail(at+"/pattern", "%s", problem)
+		if p := c.readPattern(at+"/pattern", pattern); p.problem != "" {
+			c.fail(at+"/pattern", "%s", p.problem)
 		}
 	}
 	c.bounds(at, m, "minLength", "maxLength")
@@ -521,6 +502,9 @@ func (c *checker) enumSchema(at string, values, described any) {
 		isListed[value] = true
 		c.text(at+"/x-enum-descriptions/"+escapePointer(value), descriptions[value])
 	}
+	if !c.spendItems(at, len(descriptions)) {
+		return
+	}
 	for _, value := range slices.Sorted(maps.Keys(descriptions)) {
 		if !isListed[value] {
 			c.fail(at+"/x-enum-descriptions/"+escapePointer(value), "describes no value of the enum")
@@ -550,7 +534,7 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 	}
 	for _, name := range slices.Sorted(maps.Keys(required)) {
 		if _, ok := properties[name]; !ok {
-			c.fail(at+"/required", "%s is not a property", name)
+			c.fail(at+"/required", "%s is not a property", shown(name))
 		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
@@ -562,7 +546,7 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 			c.fail(fieldAt, "field names are snake_case")
 		}
 		c.schema(fieldAt, properties[name])
-		if field, _ := properties[name].(map[string]any); required[name] && field["default"] != nil {
+		if field, _ := properties[name].(map[string]any); required[name] && hasDefault(field) {
 			c.fail(fieldAt, "a required field has no default; make it optional or drop the default")
 		}
 	}
@@ -583,6 +567,9 @@ func (c *checker) oneOf(at string, m map[string]any) {
 	mapping := c.object(at+"/discriminator/mapping", orEmpty(d["mapping"]))
 	refs, listed := c.oneOfRefs(at, m["oneOf"])
 	var mapped []string
+	if !c.spendItems(at, len(mapping)) {
+		return
+	}
 	for _, value := range slices.Sorted(maps.Keys(mapping)) {
 		valueAt := at + "/discriminator/mapping/" + escapePointer(value)
 		mapped = append(mapped, c.text(valueAt, mapping[value]))
@@ -597,7 +584,11 @@ func (c *checker) oneOf(at string, m map[string]any) {
 func (c *checker) oneOfRefs(at string, v any) ([]string, map[string]bool) {
 	var refs []string
 	listed := map[string]bool{}
-	for i, item := range c.list(at+"/oneOf", v) {
+	items := c.list(at+"/oneOf", v)
+	if !c.spendItems(at, len(items)) {
+		return nil, listed
+	}
+	for i, item := range items {
 		itemAt := fmt.Sprintf("%s/oneOf/%d", at, i)
 		ref, _ := c.object(itemAt, item)["$ref"].(string)
 		if ref != "" && listed[ref] {

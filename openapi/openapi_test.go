@@ -87,6 +87,22 @@ func refuses(t *testing.T, doc, want string) {
 	}
 }
 
+// A default that meets its schema is accepted.
+func TestCheckAcceptsADefaultThatMeetsItsSchema(t *testing.T) {
+	size := "        size: {type: integer, minimum: 1}\n"
+	doc := strings.Replace(servedThings, size, size+`        a: {type: integer, minimum: 1, maximum: 9, multipleOf: 2, default: 4}
+        b: {type: number, exclusiveMinimum: 0, multipleOf: 0.25, default: 1.5}
+        c: {type: string, minLength: 2, maxLength: 4, pattern: "^[a-z]+$", default: abc}
+        d: {type: string, enum: [x, y], default: y}
+        e: {type: [string, "null"], default: null}
+        f: {type: boolean, default: false}
+        g: {type: number, default: 1000000.0}
+`, 1)
+	if _, err := Check([]byte(doc)); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCheckReadsTheServedDocument(t *testing.T) {
 	doc := strings.Replace(servedThings, "paths:\n", "paths:\n"+listThings, 1)
 	doc = strings.Replace(doc, "  version: 1.2.0\n", "  version: 1.2.0\n  x-ob-built: \"2026-12-09\"\n", 1)
@@ -167,48 +183,65 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 	idParam := "        - {name: id, in: path, required: true, schema: {type: string, format: id}}\n"
 	size := "        size: {type: integer, minimum: 1}\n"
 	for name, c := range map[string]struct{ old, new, want string }{
-		"OpenAPI 3.0":                  {"openapi: 3.1.0\n", "openapi: 3.0.3\n", "#/openapi: the document is OpenAPI 3.1"},
-		"a version that isn't semver":  {"  version: 1.2.0\n", "  version: v1.2\n", "#/info/version: is the app's version"},
-		"a base path with a slash":     {"  - url: /api\n", "  - url: /api/\n", "#/servers/0/url: is empty or an absolute path"},
-		"a relative path":              {"  /v1/things/{id}:\n", "  v1/things/{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
-		"an operationId in snake_case": {get, "      operationId: get_thing\n", "operation IDs are camelCase"},
-		"no operationId":               {get, "", "needs an operationId"},
-		"a route served twice":         {"paths:\n", "paths:\n  /v1/things/{key}:\n    get:\n      operationId: findThing\n      parameters:\n        - {name: key, in: path, required: true, schema: {type: string}}\n      responses: {\"204\": {description: Done.}}\n", "GET /v1/things/{key} is already served by"},
-		"a param in camelCase":         {idParam, idParam + "        - {name: pageSize, in: query, schema: {type: integer}}\n", "parameter names are snake_case"},
-		"a param declared twice":       {idParam, idParam + idParam, "path.id is declared twice"},
-		"a reserved header":            {idParam, idParam + "        - {name: Authorization, in: header, schema: {type: string}}\n", "not a header an operation can declare"},
-		"a cookie":                     {idParam, idParam + "        - {name: session, in: cookie, schema: {type: string}}\n", "/in: is query, path or header"},
-		"an optional path param":       {idParam, "        - {name: id, in: path, schema: {type: string, format: id}}\n", "a path parameter is required"},
-		"a placeholder with no param":  {idParam, "", "path placeholder {id} needs a path parameter"},
-		"a path param not in the path": {idParam, idParam + "        - {name: other, in: path, required: true, schema: {type: string}}\n", "path parameter other is not a placeholder"},
-		"a GET with a body":            {idParam, idParam + "      requestBody: {content: {application/json: {schema: {type: object}}}}\n", "a GET operation has no body"},
-		"a 500":                        {`"404": {$ref: "#/components/responses/NotFound"}`, "\"500\": {description: Broken.}", "a response is keyed by its status"},
-		"no 2xx":                       {"        \"200\":\n", "        \"302\":\n", "at least one 2xx response is required"},
-		"an error code in camelCase":   {"`thing_not_found`", "`thingNotFound`", "codes are unique snake_case words"},
-		"an error code twice":          {"`thing_not_found`: There is no thing with that ID.\"", "`thing_not_found`: Gone.\\n`thing_not_found`: Again.\"", "codes are unique snake_case words"},
-		"a field in camelCase":         {size, size + "        bornAt: {type: string}\n", "field names are snake_case"},
-		"a model in snake_case":        {"    Thing:\n", "    thing_x: {type: object, properties: {id: {type: string}}}\n    Thing:\n", "model names are PascalCase"},
-		"an unused model":              {"    Thing:\n", "    Spare: {type: object}\n    Thing:\n", "model Spare: no operation uses it"},
-		"a type of none":               {size, "        size: {type: whole}\n", "whole is not a type here"},
-		"an unknown format":            {"{type: string, format: id}}\n", "{type: string, format: colour}}\n", "colour is not a format of the profile"},
-		"a pattern that isn't one":     {size, size + "        code: {type: string, pattern: \"(\"}\n", "is not a regular expression"},
-		"an empty enum":                {size, size + "        kind: {type: string, enum: []}\n", "an enum needs at least one value"},
-		"an enum value twice":          {size, size + "        kind: {type: string, enum: [a, a]}\n", "enum values are unique and not empty"},
-		"no value within bounds":       {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 5, maximum: 2}", "no value is within its bounds"},
-		"an exclusive bound and not":   {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, exclusiveMinimum: 0}", "takes minimum or exclusiveMinimum"},
-		"lengths no string has":        {size, size + "        code: {type: string, minLength: 3, maxLength: 2}\n", "no value is within its bounds"},
-		"a zero multipleOf":            {"size: {type: integer, minimum: 1}", "size: {type: integer, multipleOf: 0}", "multipleOf: must be greater than 0"},
-		"unique objects":               {size, size + "        parts: {type: array, uniqueItems: true, items: {type: object}}\n", "unique holds an array of scalars"},
-		"a required field's default":   {"      required: [id]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1}\n", "      required: [id, size]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1, default: 2}\n", "a required field has no default"},
-		"an unused shared response":    {"  responses:\n    NotFound:\n", "  responses:\n    Spare: {description: Spare.}\n    NotFound:\n", "shared response Spare: no operation uses it"},
-		"an x-ob- key in mixed case":   {"      x-ob-permissions: [api.things.read]\n", "      x-Ob-permissions: [api.things.read]\n", "x-Ob-permissions is not supported here"},
-		"a forwarded-for header":       {idParam, idParam + "        - {name: X-Forwarded-For, in: header, schema: {type: string}}\n", "not a header an operation can declare"},
-		"a path with an empty segment": {"  /v1/things/{id}:\n", "  /v1//things/{id}:\n", "a path is absolute, of plain segments"},
-		"a path with a trailing slash": {"  /v1/things/{id}:\n", "  /v1/things/{id}/:\n", "a path is absolute, of plain segments"},
-		"a pattern too long":           {size, size + "        code: {type: string, pattern: \"" + strings.Repeat("a", 513) + "\"}\n", "a pattern is at most 512 bytes"},
-		"a pattern too complex":        {size, size + "        code: {type: string, pattern: \"(?:ab|cd|ef|gh|ij|kl|mn|op|qr|st){1000}\"}\n", "is too complex a regular expression"},
-		"a required param's default":   {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required param has no default"},
-		"a description twice":          {idParam, "        - {name: id, in: path, required: true, description: The ID., schema: {type: string, description: Its ID.}}\n", "description is set here and on the schema; keep one"},
+		"OpenAPI 3.0":                      {"openapi: 3.1.0\n", "openapi: 3.0.3\n", "#/openapi: the document is OpenAPI 3.1"},
+		"a version that isn't semver":      {"  version: 1.2.0\n", "  version: v1.2\n", "#/info/version: is the app's version"},
+		"a base path with a slash":         {"  - url: /api\n", "  - url: /api/\n", "#/servers/0/url: is empty or an absolute path"},
+		"a relative path":                  {"  /v1/things/{id}:\n", "  v1/things/{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
+		"an operationId in snake_case":     {get, "      operationId: get_thing\n", "operation IDs are camelCase"},
+		"no operationId":                   {get, "", "needs an operationId"},
+		"a route served twice":             {"paths:\n", "paths:\n  /v1/things/{key}:\n    get:\n      operationId: findThing\n      parameters:\n        - {name: key, in: path, required: true, schema: {type: string}}\n      responses: {\"204\": {description: Done.}}\n", "GET /v1/things/{key} is already served by"},
+		"a param in camelCase":             {idParam, idParam + "        - {name: pageSize, in: query, schema: {type: integer}}\n", "parameter names are snake_case"},
+		"a param declared twice":           {idParam, idParam + idParam, "path.id is declared twice"},
+		"a reserved header":                {idParam, idParam + "        - {name: Authorization, in: header, schema: {type: string}}\n", "not a header an operation can declare"},
+		"a cookie":                         {idParam, idParam + "        - {name: session, in: cookie, schema: {type: string}}\n", "/in: is query, path or header"},
+		"an optional path param":           {idParam, "        - {name: id, in: path, schema: {type: string, format: id}}\n", "a path parameter is required"},
+		"a placeholder with no param":      {idParam, "", "path placeholder {id} needs a path parameter"},
+		"a path param not in the path":     {idParam, idParam + "        - {name: other, in: path, required: true, schema: {type: string}}\n", "path parameter other is not a placeholder"},
+		"a GET with a body":                {idParam, idParam + "      requestBody: {content: {application/json: {schema: {type: object}}}}\n", "a GET operation has no body"},
+		"a 500":                            {`"404": {$ref: "#/components/responses/NotFound"}`, "\"500\": {description: Broken.}", "a response is keyed by its status"},
+		"no 2xx":                           {"        \"200\":\n", "        \"302\":\n", "at least one 2xx response is required"},
+		"an error code in camelCase":       {"`thing_not_found`", "`thingNotFound`", "codes are unique snake_case words"},
+		"an error code twice":              {"`thing_not_found`: There is no thing with that ID.\"", "`thing_not_found`: Gone.\\n`thing_not_found`: Again.\"", "codes are unique snake_case words"},
+		"a field in camelCase":             {size, size + "        bornAt: {type: string}\n", "field names are snake_case"},
+		"a model in snake_case":            {"    Thing:\n", "    thing_x: {type: object, properties: {id: {type: string}}}\n    Thing:\n", "model names are PascalCase"},
+		"an unused model":                  {"    Thing:\n", "    Spare: {type: object}\n    Thing:\n", "model Spare: no operation uses it"},
+		"a type of none":                   {size, "        size: {type: whole}\n", "whole is not a type here"},
+		"an unknown format":                {"{type: string, format: id}}\n", "{type: string, format: colour}}\n", "colour is not a format of the profile"},
+		"a pattern that isn't one":         {size, size + "        code: {type: string, pattern: \"(\"}\n", "is not a regular expression"},
+		"an empty enum":                    {size, size + "        kind: {type: string, enum: []}\n", "an enum needs at least one value"},
+		"an enum value twice":              {size, size + "        kind: {type: string, enum: [a, a]}\n", "enum values are unique and not empty"},
+		"no value within bounds":           {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 5, maximum: 2}", "no value is within its bounds"},
+		"an exclusive bound and not":       {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, exclusiveMinimum: 0}", "takes minimum or exclusiveMinimum"},
+		"lengths no string has":            {size, size + "        code: {type: string, minLength: 3, maxLength: 2}\n", "no value is within its bounds"},
+		"a zero multipleOf":                {"size: {type: integer, minimum: 1}", "size: {type: integer, multipleOf: 0}", "multipleOf: must be greater than 0"},
+		"unique objects":                   {size, size + "        parts: {type: array, uniqueItems: true, items: {type: object}}\n", "unique holds an array of scalars"},
+		"a required field's default":       {"      required: [id]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1}\n", "      required: [id, size]\n      properties:\n        id: {type: string, format: id}\n        born: {type: string, format: date, examples: [2026-01-01]}\n        size: {type: integer, minimum: 1, default: 2}\n", "a required field has no default"},
+		"an unused shared response":        {"  responses:\n    NotFound:\n", "  responses:\n    Spare: {description: Spare.}\n    NotFound:\n", "shared response Spare: no operation uses it"},
+		"an x-ob- key in mixed case":       {"      x-ob-permissions: [api.things.read]\n", "      x-Ob-permissions: [api.things.read]\n", "x-Ob-permissions is not supported here"},
+		"a forwarded-for header":           {idParam, idParam + "        - {name: X-Forwarded-For, in: header, schema: {type: string}}\n", "not a header an operation can declare"},
+		"a path with an empty segment":     {"  /v1/things/{id}:\n", "  /v1//things/{id}:\n", "a path is absolute, of plain segments"},
+		"a path with a trailing slash":     {"  /v1/things/{id}:\n", "  /v1/things/{id}/:\n", "a path is absolute, of plain segments"},
+		"a pattern too long":               {size, size + "        code: {type: string, pattern: \"" + strings.Repeat("a", 513) + "\"}\n", "a pattern is at most 512 bytes"},
+		"a pattern too complex":            {size, size + "        code: {type: string, pattern: \"(?:ab|cd|ef|gh|ij|kl|mn|op|qr|st){1000}\"}\n", "is too complex a regular expression"},
+		"a required field's null default":  {"      required: [id]\n      properties:\n        id: {type: string, format: id}\n", "      required: [id]\n      properties:\n        id: {type: [string, \"null\"], format: id, default: null}\n", "a required field has no default"},
+		"a path param's null default":      {idParam, "        - {name: id, in: path, required: true, schema: {type: [string, \"null\"], default: null}}\n", "a required param has no default"},
+		"an upper-case X- key":             {get, get + "      X-Docs: hi\n", "X-Docs is not supported here"},
+		"a placeholder inside a segment":   {"  /v1/things/{id}:\n", "  /v1/things/x{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
+		"a placeholder with a suffix":      {"  /v1/things/{id}:\n", "  /v1/things/{id}.json:\n", "a path is absolute, of plain segments and {name} placeholders"},
+		"a default of another type":        {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, default: \"7\"}", "default: is not a number"},
+		"a fraction for an integer":        {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, default: 1.5}", "default: is not a whole number"},
+		"a default under its minimum":      {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, default: 0}", "default: is outside its minimum"},
+		"a default at its exclusive bound": {"size: {type: integer, minimum: 1}", "size: {type: integer, exclusiveMaximum: 9, default: 9}", "default: is outside its exclusiveMaximum"},
+		"a default off its multiple":       {"size: {type: integer, minimum: 1}", "size: {type: number, multipleOf: 0.25, default: 1.3}", "default: is not a multiple of 0.25"},
+		"a string default as a number":     {size, size + "        code: {type: string, default: 7}\n", "default: is not a string"},
+		"a default outside the enum":       {size, size + "        kind: {type: string, enum: [a, b], default: c}\n", "\"c\" is not one of the enum's values"},
+		"a default too short":              {size, size + "        code: {type: string, minLength: 3, default: ab}\n", "default: is shorter than minLength"},
+		"a default too long":               {size, size + "        code: {type: string, maxLength: 1, default: ab}\n", "default: is longer than maxLength"},
+		"a default off the pattern":        {size, size + "        code: {type: string, pattern: \"^[a-z]+$\", default: AB}\n", "default: does not match the pattern"},
+		"a boolean default as text":        {size, size + "        on: {type: boolean, default: \"yes\"}\n", "default: is not true or false"},
+		"a null default, not nullable":     {size, size + "        note: {type: string, default: null}\n", "default: is null, and the schema is not nullable"},
+		"a required param's default":       {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required param has no default"},
+		"a description twice":              {idParam, "        - {name: id, in: path, required: true, description: The ID., schema: {type: string, description: Its ID.}}\n", "description is set here and on the schema; keep one"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(servedThings, c.old) {
