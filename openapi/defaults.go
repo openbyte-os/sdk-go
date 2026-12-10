@@ -3,27 +3,35 @@ package openapi
 import (
 	"encoding/json"
 	"math/big"
+	"reflect"
 	"slices"
 	"unicode/utf8"
 )
 
-// checkDefault checks a scalar schema's default meets the schema: its type,
-// enum, bounds, length, pattern and multipleOf.
-func (c *checker) checkDefault(at, typ string, m map[string]any) {
-	value, ok := m["default"]
-	if !ok {
-		return
+// checkValues checks a scalar schema's default and const each meet the
+// schema: its type, enum, bounds, length, pattern and multipleOf.
+func (c *checker) checkValues(at, typ string, m map[string]any) {
+	for _, key := range []string{"default", "const"} {
+		if value, ok := m[key]; ok {
+			c.checkValue(at+"/"+key, typ, value, m)
+		}
 	}
-	at += "/default"
+	value, hasDefault := m["default"]
+	if want, hasConst := m["const"]; hasDefault && hasConst && !reflect.DeepEqual(value, want) {
+		c.fail(at+"/default", "is not the const")
+	}
+}
+
+func (c *checker) checkValue(at, typ string, value any, m map[string]any) {
 	switch {
 	case value == nil:
 		if !nullable(m) {
 			c.fail(at, "is null, and the schema is not nullable")
 		}
 	case typ == "string":
-		c.stringDefault(at, value, m)
+		c.stringValue(at, value, m)
 	case typ == "integer" || typ == "number":
-		c.numberDefault(at, typ, value, m)
+		c.numberValue(at, typ, value, m)
 	case typ == "boolean":
 		if _, ok := value.(bool); !ok {
 			c.fail(at, "is not true or false")
@@ -37,7 +45,7 @@ func nullable(m map[string]any) bool {
 	return slices.Contains(types, any("null"))
 }
 
-func (c *checker) stringDefault(at string, value any, m map[string]any) {
+func (c *checker) stringValue(at string, value any, m map[string]any) {
 	text, ok := value.(string)
 	if !ok {
 		c.fail(at, "is not a string")
@@ -60,7 +68,7 @@ func (c *checker) stringDefault(at string, value any, m map[string]any) {
 	}
 }
 
-func (c *checker) numberDefault(at, typ string, value any, m map[string]any) {
+func (c *checker) numberValue(at, typ string, value any, m map[string]any) {
 	number, ok := value.(json.Number)
 	if !ok {
 		c.fail(at, "is not a number")

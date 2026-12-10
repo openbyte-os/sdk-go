@@ -316,18 +316,19 @@ func (c *checker) schema(at string, v any) {
 	}
 	c.text(at+"/description", m["description"])
 	annotations := []string{"type", "description", "deprecated", "default", "examples"}
+	scalar := append(annotations, "const")
 	switch typ := c.checkType(at, m["type"]); typ {
 	case "string":
-		c.allowKeys(at, m, append(annotations, "format", "enum", "x-enum-descriptions", "minLength", "maxLength", "pattern")...)
+		c.allowKeys(at, m, append(scalar, "format", "enum", "x-enum-descriptions", "minLength", "maxLength", "pattern")...)
 		c.stringSchema(at, m)
-		c.checkDefault(at, typ, m)
+		c.checkValues(at, typ, m)
 	case "integer", "number":
-		c.allowKeys(at, m, append(annotations, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
+		c.allowKeys(at, m, append(scalar, "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
 		c.numberSchema(at, m)
-		c.checkDefault(at, typ, m)
+		c.checkValues(at, typ, m)
 	case "boolean":
-		c.allowKeys(at, m, annotations...)
-		c.checkDefault(at, typ, m)
+		c.allowKeys(at, m, scalar...)
+		c.checkValues(at, typ, m)
 	case "array":
 		c.allowKeys(at, m, append(annotations, "items", "minItems", "maxItems", "uniqueItems")...)
 		c.arraySchema(at, m)

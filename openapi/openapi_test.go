@@ -87,7 +87,7 @@ func refuses(t *testing.T, doc, want string) {
 	}
 }
 
-// A default that meets its schema is accepted.
+// A default or const that meets its schema is accepted.
 func TestCheckAcceptsADefaultThatMeetsItsSchema(t *testing.T) {
 	size := "        size: {type: integer, minimum: 1}\n"
 	doc := strings.Replace(servedThings, size, size+`        a: {type: integer, minimum: 1, maximum: 9, multipleOf: 2, default: 4}
@@ -98,6 +98,10 @@ func TestCheckAcceptsADefaultThatMeetsItsSchema(t *testing.T) {
         f: {type: boolean, default: false}
         g: {type: number, default: 1000000.0}
         h: {type: string, minLength: 3, maxLength: 3, default: ééé}
+        i: {type: string, enum: [x, y], const: x, default: x}
+        j: {type: number, minimum: 0, const: 0.5, default: 5e-1}
+        k: {type: boolean, const: true}
+        l: {type: [string, "null"], const: null}
 `, 1)
 	if _, err := Check([]byte(doc)); err != nil {
 		t.Fatal(err)
@@ -250,6 +254,14 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"a default off the pattern":        {size, size + "        code: {type: string, pattern: \"^[a-z]+$\", default: AB}\n", "default: does not match the pattern"},
 		"a boolean default as text":        {size, size + "        on: {type: boolean, default: \"yes\"}\n", "default: is not true or false"},
 		"a null default, not nullable":     {size, size + "        note: {type: string, default: null}\n", "default: is null, and the schema is not nullable"},
+		"a const of another type":          {size, size + "        code: {type: string, const: 7}\n", "const: is not a string"},
+		"a const outside the enum":         {size, size + "        kind: {type: string, enum: [a, b], const: c}\n", "const: \"c\" is not one of the enum's values"},
+		"a const under its minimum":        {"size: {type: integer, minimum: 1}", "size: {type: integer, minimum: 1, const: 0}", "const: is outside its minimum"},
+		"a const off the pattern":          {size, size + "        code: {type: string, pattern: \"^[a-z]+$\", const: AB}\n", "const: does not match the pattern"},
+		"a null const, not nullable":       {size, size + "        note: {type: string, const: null}\n", "const: is null, and the schema is not nullable"},
+		"a default other than the const":   {size, size + "        kind: {type: string, const: a, default: b}\n", "default: is not the const"},
+		"a const on an array":              {size, size + "        tags: {type: array, items: {type: string}, const: [a]}\n", "const is not supported here"},
+		"a const on an object":             {size, size + "        box: {type: object, const: {}}\n", "const is not supported here"},
 		"a required param's default":       {idParam, "        - {name: id, in: path, required: true, schema: {type: string, default: x}}\n", "a required parameter has no default"},
 		"a description twice":              {idParam, "        - {name: id, in: path, required: true, description: The ID., schema: {type: string, description: Its ID.}}\n", "description is set here and on the schema; keep one"},
 	} {
