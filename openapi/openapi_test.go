@@ -123,7 +123,7 @@ func TestCheckRefusesWhatTheGatewayCannotRead(t *testing.T) {
 		"an envelope with more than data and meta": {"                  meta: {$ref: \"#/components/schemas/Meta\"}\n", "                  meta: {$ref: \"#/components/schemas/Meta\"}\n                  more: {type: string}\n", "a response's content is the platform envelope: an object of a required data and meta", false},
 		"an envelope whose data is optional":       {"required: [data, meta]", "required: [meta]", "a response's content is the platform envelope: an object of a required data and meta", false},
 		"a page's meta on an answer":               {"                  meta: {$ref: \"#/components/schemas/Meta\"}\n", "                  meta: {$ref: \"#/components/schemas/PageMeta\"}\n", "schema/properties/meta: this response's meta is {$ref: '#/components/schemas/Meta'}", false},
-		"a payload of the envelope's own":          {"data: {$ref: \"#/components/schemas/Thing\"}", "data: {$ref: \"#/components/schemas/Meta\"}", "uses the platform's Meta, which only the envelope holds", false},
+		"a payload of the envelope's own":          {"data: {$ref: \"#/components/schemas/Thing\"}", "data: {$ref: \"#/components/schemas/ErrorEnvelope\"}", "uses the platform's ErrorEnvelope, which only the envelope holds", false},
 		"a 4xx without the error envelope":         {"      content:\n        application/json:\n          schema: {$ref: \"#/components/schemas/ErrorEnvelope\"}\n", "", "#/components/responses/NotFound/content: a 4xx response's content is the platform's error envelope", true},
 		"a 4xx with a payload":                     {"schema: {$ref: \"#/components/schemas/ErrorEnvelope\"}", "schema: {$ref: \"#/components/schemas/Thing\"}", "a 4xx response's content is the platform's error envelope", true},
 		"an unknown keyword":                       {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1, allOf: [{type: integer}]}\n", "allOf is not supported here", false},
@@ -146,6 +146,16 @@ func TestCheckRefusesWhatTheGatewayCannotRead(t *testing.T) {
 }
 
 // The profile's rules for names, paths, params, statuses and schemas.
+// A platform model used outside the envelope is refused for that use alone,
+// not for the platform models it holds.
+func TestCheckRefusesAPlatformModelOutsideTheEnvelopeOnce(t *testing.T) {
+	doc := strings.Replace(servedThings, "data: {$ref: \"#/components/schemas/Thing\"}", "data: {$ref: \"#/components/schemas/ErrorEnvelope\"}", 1)
+	_, err := Check([]byte(doc))
+	if err == nil || strings.Count(err.Error(), "uses the platform's") != 1 {
+		t.Errorf("got %v", err)
+	}
+}
+
 func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 	get := "      operationId: getThing\n"
 	idParam := "        - {name: id, in: path, required: true, schema: {type: string, format: id}}\n"

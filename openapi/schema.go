@@ -251,7 +251,9 @@ func (c *checker) keepServedModels() {
 		for _, name := range slices.Sorted(maps.Keys(c.uses[owner])) {
 			if _, seen := used[name]; !seen {
 				used[name] = c.uses[owner][name]
-				visit(name)
+				if !slices.Contains(platformModels, name) {
+					visit(name)
+				}
 			}
 		}
 	}
