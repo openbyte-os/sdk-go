@@ -3,9 +3,12 @@ package openapi
 import (
 	"fmt"
 	"regexp/syntax"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"go.yaml.in/yaml/v3"
 )
 
 // alternation is n two-letter literals, one of which a pattern matches.
@@ -179,4 +182,24 @@ func TestCheckBoundsAKeyAt256Bytes(t *testing.T) {
 		t.Errorf("a key of 256 bytes: %v", err)
 	}
 	refuses(t, strings.Replace(servedThings, size, size+"        "+strings.Repeat("a", 257)+": {type: string}\n", 1), "a key is at most 256 bytes")
+}
+
+// MarshalYAML stops writing at MaxSize: deep text, whose every line is
+// indented, is refused before it is written out in full.
+func TestMarshalYAMLStopsAtMaxSize(t *testing.T) {
+	text := &yaml.Node{Kind: yaml.ScalarNode, Value: strings.Repeat("a line\n", 100000), Style: yaml.LiteralStyle}
+	doc := text
+	for range 700 {
+		doc = &yaml.Node{Kind: yaml.MappingNode, Content: []*yaml.Node{{Kind: yaml.ScalarNode, Value: "k"}, doc}}
+	}
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, err := MarshalYAML(doc)
+	runtime.ReadMemStats(&after)
+	if err == nil || err.Error() != "api definition: an OpenAPI document is at most 1024 KiB" {
+		t.Fatalf("got %v", err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 64<<20 {
+		t.Errorf("allocated %d MB", allocated>>20)
+	}
 }

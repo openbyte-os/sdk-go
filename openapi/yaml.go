@@ -235,16 +235,37 @@ func mappingValue(m *yaml.Node, key string) *yaml.Node {
 	return nil
 }
 
-// MarshalYAML writes v as YAML indented by two spaces.
+// MarshalYAML writes v as YAML indented by two spaces. It stops writing
+// past MaxSize, which no served document exceeds, and refuses.
 func MarshalYAML(v any) ([]byte, error) {
-	var out bytes.Buffer
-	encoder := yaml.NewEncoder(&out)
+	out := &cappedBuffer{left: MaxSize}
+	encoder := yaml.NewEncoder(out)
 	encoder.SetIndent(2)
-	if err := encoder.Encode(v); err != nil {
-		return nil, err
+	err := encoder.Encode(v)
+	if err == nil {
+		err = encoder.Close()
 	}
-	if err := encoder.Close(); err != nil {
+	switch {
+	case out.over:
+		return nil, errTooLarge
+	case err != nil:
 		return nil, err
 	}
 	return out.Bytes(), nil
+}
+
+// cappedBuffer is a buffer that refuses a write past left more bytes.
+type cappedBuffer struct {
+	bytes.Buffer
+	left int
+	over bool
+}
+
+func (b *cappedBuffer) Write(p []byte) (int, error) {
+	if len(p) > b.left {
+		b.over = true
+		return 0, errTooLarge
+	}
+	b.left -= len(p)
+	return b.Buffer.Write(p)
 }

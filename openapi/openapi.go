@@ -29,6 +29,8 @@ var Extensions = []string{"x-ob-permissions", "x-ob-paginated"}
 // MaxSize bounds a served document, far past a bundled API.
 const MaxSize = 1 << 20
 
+var errTooLarge = fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxSize>>10)
+
 // The query parameters a paginated operation declares, which the app reads.
 const (
 	ParamLimit  = "limit"
@@ -106,7 +108,7 @@ func Check(raw []byte) (*Spec, error) {
 // the profile.
 func Decode(raw []byte) (map[string]any, error) {
 	if len(raw) > MaxSize {
-		return nil, fmt.Errorf("api definition: an OpenAPI document is at most %d KiB", MaxSize>>10)
+		return nil, errTooLarge
 	}
 	// yaml.v3 refuses any %YAML version but 1.1.
 	if _, directive := firstLine(raw); directive {
