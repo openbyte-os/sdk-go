@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"maps"
+	"math/big"
 	"reflect"
 	"slices"
 	"strconv"
@@ -338,7 +339,7 @@ func (c *checker) schema(at string, v any) {
 		c.allowKeys(at, m, append(annotations, "items", "minItems", "maxItems", "uniqueItems")...)
 		c.arraySchema(at, m)
 	case "object":
-		c.allowKeys(at, m, append(annotations, "properties", "required", "additionalProperties")...)
+		c.allowKeys(at, m, append(annotations, "properties", "required", "additionalProperties", "minProperties", "maxProperties")...)
 		c.objectSchema(at, m)
 	case "":
 	default:
@@ -560,6 +561,43 @@ func (c *checker) enumSchema(at string, listed []string, described any) {
 	}
 }
 
+// mapBoundKeys bound how many entries a map holds.
+var mapBoundKeys = []string{"minProperties", "maxProperties"}
+
+// mapBounds checks a map's bounds on its entries are whole numbers, 0 or
+// more, that leave a count within them, and that its default and example
+// hold such a count.
+func (c *checker) mapBounds(at string, m map[string]any) {
+	for _, key := range mapBoundKeys {
+		if bound, ok := m[key]; ok && !wholeCount(bound) {
+			c.fail(at+"/"+key, "is a whole number, 0 or more")
+		}
+	}
+	c.bounds(at, m, mapBoundKeys[0], mapBoundKeys[1])
+	values := slices.Clone(c.list(at+"/examples", m["examples"]))
+	if def, ok := m["default"]; ok {
+		values = append(values, def)
+	}
+	low, high := numberOf(m["minProperties"]), numberOf(m["maxProperties"])
+	for _, value := range values {
+		entries, isMap := value.(map[string]any)
+		count := float64(len(entries))
+		if isMap && (low != nil && count < *low || high != nil && count > *high) {
+			c.fail(at, "a default or example holds a count of entries outside minProperties and maxProperties")
+		}
+	}
+}
+
+// wholeCount reports whether v is a whole number, 0 or more.
+func wholeCount(v any) bool {
+	n, ok := v.(json.Number)
+	if !ok {
+		return false
+	}
+	r, ok := new(big.Rat).SetString(string(n))
+	return ok && r.IsInt() && r.Sign() >= 0
+}
+
 // decimalHint names the decimal text a description key written as a number
 // is keyed by, when the enum lists that number, or is "".
 func decimalHint(key string, isListed map[string]bool) string {
@@ -588,7 +626,13 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 			c.fail(at+"/additionalProperties", "a map has no properties")
 		}
 		c.schema(at+"/additionalProperties", extra)
+		c.mapBounds(at, m)
 		return
+	}
+	for _, key := range mapBoundKeys {
+		if _, ok := m[key]; ok {
+			c.fail(at+"/"+key, "bounds a map's entries; an object's fields are fixed")
+		}
 	}
 	required := map[string]bool{}
 	for _, name := range c.texts(at+"/required", m["required"]) {

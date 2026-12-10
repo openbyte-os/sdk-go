@@ -48,6 +48,7 @@ func TestCheckAcceptsTheDocumentationAndSmallGaps(t *testing.T) {
 			"        at: {type: string, format: time, default: \"12:30:00.5+01:00\"}\n"+
 			"        leap: {type: string, format: time, default: \"23:59:60Z\"}\n"+
 			"        midnight: {type: string, format: time, const: \"00:00:00z\"}\n"+
+			"        labels: {type: object, additionalProperties: {type: string, pattern: \"\\\\S\"}, minProperties: 1, maxProperties: 3, default: {a: x}, examples: [{a: x, b: y}]}\n"+
 			"        float_max: {type: number, format: float, maximum: 3.4028235e38, minimum: -3.4028235e38}\n"+
 			"        top: {type: integer, format: int32, default: 2147483647}\n"+
 			"        bottom: {type: integer, format: int64, default: -9223372036854775808}\n"+
@@ -100,6 +101,12 @@ func TestCheckRefusesWhatTheSmallGapsRule(t *testing.T) {
 		"an email that isn't one":              {info("  contact: {email: \"Team <team@example.com>\"}\n"), "#/info/contact/email: is an email address"},
 		"a time with a one-digit hour":         {field("{type: string, format: time, default: \"1:04:05Z\"}"), "f/default: is not a time"},
 		"a time with a comma":                  {field("{type: string, format: time, default: \"15:04:05,5Z\"}"), "f/default: is not a time"},
+		"map bounds on an object":              {field("{type: object, properties: {a: {type: string}}, minProperties: 1}"), "f/minProperties: bounds a map's entries"},
+		"a negative minProperties":             {field("{type: object, additionalProperties: {type: string}, minProperties: -1}"), "f/minProperties: is a whole number, 0 or more"},
+		"a fractional maxProperties":           {field("{type: object, additionalProperties: {type: string}, maxProperties: 1.5}"), "f/maxProperties: is a whole number, 0 or more"},
+		"minProperties past maxProperties":     {field("{type: object, additionalProperties: {type: string}, minProperties: 3, maxProperties: 2}"), "f: no value is within its bounds"},
+		"a default with too few entries":       {field("{type: object, additionalProperties: {type: string}, minProperties: 2, default: {a: x}}"), "f: a default or example holds a count of entries outside"},
+		"an example with too many entries":     {field("{type: object, additionalProperties: {type: string}, maxProperties: 1, examples: [{a: x, b: y}]}"), "f: a default or example holds a count of entries outside"},
 		"an hour past 23":                      {field("{type: string, format: time, default: \"24:00:00Z\"}"), "f/default: is not a time"},
 		"a minute past 59":                     {field("{type: string, format: time, default: \"12:60:00Z\"}"), "f/default: is not a time"},
 		"an offset of 24 hours":                {field("{type: string, format: time, default: \"12:00:00+24:00\"}"), "f/default: is not a time"},
