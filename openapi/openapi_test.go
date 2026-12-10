@@ -248,6 +248,32 @@ func TestCheckChecksAOneOfsModels(t *testing.T) {
 	}
 }
 
+func TestCheckRefusesAnOperationIDTwice(t *testing.T) {
+	twice := "  /v1/others/{id}:\n    get:\n      operationId: getThing\n      parameters:\n        - {name: id, in: path, required: true, schema: {type: string}}\n      responses: {\"204\": {description: Done.}}\n"
+	refuses(t, strings.Replace(servedThings, "paths:\n", "paths:\n"+twice, 1), "operationId getThing is used twice")
+}
+
+func TestCheckRefusesA4xxWithoutTheErrorEnvelope(t *testing.T) {
+	refuses(t, servedThings[:strings.Index(servedThings, "    ErrorEnvelope:\n")], "names ErrorEnvelope, which the document does not hold")
+}
+
+func TestCheckRefusesAOneOfOfNoneOrItself(t *testing.T) {
+	user := "        size: {type: integer, minimum: 1}\n        shape: {$ref: \"#/components/schemas/Shape\"}\n"
+	for name, c := range map[string]struct{ models, want string }{
+		"no variants": {"    Shape:\n      oneOf: []\n      discriminator: {propertyName: kind, mapping: {}}\n",
+			"maps each discriminator value to one of the oneOf's models"},
+		"a variant in itself": {"    Shape:\n      oneOf: [{$ref: \"#/components/schemas/Node\"}]\n      discriminator: {propertyName: kind, mapping: {n: \"#/components/schemas/Node\"}}\n" +
+			"    Node:\n      type: object\n      properties:\n        kind: {type: string}\n        child:\n          oneOf: [{$ref: \"#/components/schemas/Node\"}]\n          discriminator: {propertyName: kind, mapping: {n: \"#/components/schemas/Node\"}}\n",
+			"names Node, which contains itself through a oneOf"},
+	} {
+		doc := strings.Replace(servedThings, "        size: {type: integer, minimum: 1}\n", user, 1)
+		doc = strings.Replace(doc, "    Thing:\n", c.models+"    Thing:\n", 1)
+		if _, err := Check([]byte(doc)); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: got %v", name, err)
+		}
+	}
+}
+
 func TestIsOpenAPI(t *testing.T) {
 	for raw, want := range map[string]bool{
 		servedThings:                       true,
