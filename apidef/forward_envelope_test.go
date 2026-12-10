@@ -158,3 +158,31 @@ func TestAnUnwrappedPagesCursorIsText(t *testing.T) {
 		}
 	}
 }
+
+func TestTheCursorCapIsOneKiB(t *testing.T) {
+	if maxCursorLength != 1024 {
+		t.Fatalf("the cursor cap is %d bytes", maxCursorLength)
+	}
+}
+
+// Anything after the one JSON value, a stray bracket included, makes a body
+// not JSON: an app's answer is the app's fault, and a caller's request is
+// refused before it reaches the app.
+func TestABodyIsOneJSONValue(t *testing.T) {
+	get := &Request{Path: map[string]string{"id": "of_1"}}
+	for _, trailing := range []string{"}", "]", ` {}`, ` "x"`, ` 1`} {
+		reply := jsonReply(200, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`+trailing)
+		if _, err := forwardEnveloped(t, "getOffer", get, reply); err == nil || PublicError(err).Code != CodeUpstreamError {
+			t.Errorf("an answer followed by %s: %v", trailing, err)
+		}
+		body := []byte(`{"display_name": "Spring"}` + trailing)
+		_, calls, err := forward(t, catalogAPI(t), "createOffer", &Request{Body: body}, func(*BackendCall) *BackendReply { return &BackendReply{Status: 204} })
+		if public := PublicError(err); err == nil || public.Status != 400 || public.Code != CodeValidationFailed || len(calls) != 0 {
+			t.Errorf("a request followed by %s: %v, %d calls", trailing, err, len(calls))
+		}
+	}
+	res, err := forwardEnveloped(t, "getOffer", get, jsonReply(200, `{"data": {"id": "of_1", "display_name": "Spring"}, "meta": {}}`+" \n\t"))
+	if err != nil || res.Status != 200 {
+		t.Errorf("an answer followed by white space: %v", err)
+	}
+}
