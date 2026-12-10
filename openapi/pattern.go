@@ -23,6 +23,20 @@ const instructionsPerValue = 10
 type pattern struct {
 	problem string
 	re      *regexp.Regexp
+	size    int
+}
+
+// stepsPerValue is how many steps of matching a pattern cost as much as one
+// value of the budget: a match takes up to a step per instruction for each
+// byte of the text.
+const stepsPerValue = 1000
+
+// matches reports whether text matches p, once the budget has paid for it.
+func (c *checker) matches(at string, p *pattern, text string) bool {
+	if !c.spend(at, len(text)*p.size/stepsPerValue) {
+		return true
+	}
+	return p.re.MatchString(text)
 }
 
 // readPattern parses and sizes each distinct pattern once, and charges the
@@ -50,7 +64,7 @@ func (c *checker) readPattern(at, text string) *pattern {
 		p.problem = fmt.Sprintf("is too complex a regular expression: at most %d instructions", maxPatternProgram)
 		return p
 	}
-	p.re = regexp.MustCompile(text)
+	p.re, p.size = regexp.MustCompile(text), size
 	return p
 }
 
@@ -73,7 +87,7 @@ func programSize(re *syntax.Regexp) int {
 	case syntax.OpCapture:
 		return bounded(size + 2)
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
-		return bounded(size + 1)
+		return bounded(size + 2)
 	case syntax.OpRepeat:
 		copies := re.Max
 		if copies < 0 {

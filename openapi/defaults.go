@@ -54,7 +54,7 @@ func (c *checker) stringDefault(at string, value any, m map[string]any) {
 		c.fail(at, "is longer than maxLength")
 	}
 	if source, isText := m["pattern"].(string); isText {
-		if p := c.readPattern(at, source); p.re != nil && !p.re.MatchString(text) {
+		if p := c.readPattern(at, source); p.re != nil && !c.matches(at, p, text) {
 			c.fail(at, "does not match the pattern")
 		}
 	}

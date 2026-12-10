@@ -22,7 +22,7 @@ func alternation(n int) string {
 func TestProgramSizeIsAtLeastTheCompiledProgram(t *testing.T) {
 	for _, pattern := range []string{
 		`(?:` + alternation(150) + `){1000}`, `(?:` + alternation(40) + `){100}`, `(?:a?){1000}`, `(?:(?:a?){30}){30}`,
-		`[\p{L}\p{N}]{1000}`, `(?i:abcdefghijklmnop){60}`, `(?:a{0,1000})`, `(?:(?:a|b)?){1000}`, `^[a-z]+(-[a-z]+)*$`, `x*y+z?`,
+		`[\p{L}\p{N}]{1000}`, `(?i:abcdefghijklmnop){60}`, `(?:a{0,1000})`, `(?:(?:a|b)?){1000}`, `^[a-z]+(-[a-z]+)*$`, `x*y+z?`, `(?:\b*)`, `(?:(?:a?)*b?)*`,
 	} {
 		parsed, err := syntax.Parse(pattern, syntax.Perl)
 		if err != nil {
@@ -51,6 +51,15 @@ func TestCheckRefusesPatternsTooLargeWithoutCompilingThem(t *testing.T) {
 		t.Fatalf("%d bytes, over the cap", len(doc))
 	}
 	measured(t, time.Second, 300, func() { refuses(t, doc, "is too complex a regular expression") })
+}
+
+// Matching a long default against a large pattern costs the budget, so it
+// is refused rather than run.
+func TestCheckChargesMatchingADefault(t *testing.T) {
+	size := "        size: {type: integer, minimum: 1}\n"
+	field := "        code: {type: string, pattern: \"(?:a?a?a?a?a?){600}z\", default: " + strings.Repeat("a", 900<<10) + "}\n"
+	doc := strings.Replace(servedThings, size, size+field, 1)
+	within(t, "a long default", time.Second, func() { refuses(t, doc, "the definition is too large") })
 }
 
 // deepProperty is a property nested depth objects deep, each named key and
