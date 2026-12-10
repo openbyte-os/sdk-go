@@ -535,6 +535,9 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 			c.fail(at+"/required", "%s is not a property", shown(name))
 		}
 	}
+	if !c.spendItems(at, len(properties)) {
+		return
+	}
 	for _, name := range slices.Sorted(maps.Keys(properties)) {
 		if c.overBudget() {
 			break

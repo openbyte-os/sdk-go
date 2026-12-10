@@ -22,7 +22,7 @@ func alternation(n int) string {
 func TestProgramSizeIsAtLeastTheCompiledProgram(t *testing.T) {
 	for _, pattern := range []string{
 		`(?:` + alternation(150) + `){1000}`, `(?:` + alternation(40) + `){100}`, `(?:a?){1000}`, `(?:(?:a?){30}){30}`,
-		`[\p{L}\p{N}]{1000}`, `(?i:abcdefghijklmnop){60}`, `(?:a{0,1000})`, `(?:(?:a|b)?){1000}`, `^[a-z]+(-[a-z]+)*$`, `x*y+z?`, `(?:\b*)`, `(?:(?:a?)*b?)*`,
+		`[\p{L}\p{N}]{1000}`, `(?i:abcdefghijklmnop){60}`, `(?:a{0,1000})`, `(?:(?:a|b)?){1000}`, `^[a-z]+(-[a-z]+)*$`, `x*y+z?`, `(?:\b*)`, `(?:(?:a?)*b?)*`, `a{0,}`, `(?:ab){3,}`, `(?:(?:\b){0,}(?:\b){0,}(?:\b){0,}(?:\b){0,}(?:\b){0,}){900}`,
 	} {
 		parsed, err := syntax.Parse(pattern, syntax.Perl)
 		if err != nil {
@@ -95,6 +95,33 @@ func TestCheckChargesAListsItemsTheirLocation(t *testing.T) {
 	})
 }
 
+// pastDepth nests objects levels deep under keys of keyLength slashes, the
+// innermost holding n properties.
+func pastDepth(levels, keyLength, n int) string {
+	var b strings.Builder
+	b.WriteString("        deep: ")
+	for i := 0; i < levels; i++ {
+		fmt.Fprintf(&b, "{type: object, properties: {? %s%d : ", strings.Repeat("/", keyLength), i)
+	}
+	b.WriteString("{type: object, properties: {")
+	for i := 0; i < n; i++ {
+		fmt.Fprintf(&b, "a%d: 0, ", i)
+	}
+	b.WriteString("}}" + strings.Repeat("}}", levels) + "\n")
+	return b.String()
+}
+
+// An object's properties at the depth bound cost their locations too.
+func TestCheckChargesPropertiesAtTheDepthBound(t *testing.T) {
+	size := "        size: {type: integer, minimum: 1}\n"
+	doc := strings.Replace(servedThings, size, size+pastDepth(62, 250, 80_000), 1)
+	measured(t, 300*time.Millisecond, 300, func() {
+		if _, err := Check([]byte(doc)); err == nil {
+			t.Error("accepted")
+		}
+	})
+}
+
 // A long name is cut short where a refusal names it.
 func TestCheckCutsALongNameItEchoes(t *testing.T) {
 	long := strings.Repeat("r", 500<<10)
@@ -118,7 +145,12 @@ func TestCheckCutsALongNameItEchoes(t *testing.T) {
 // header, and another is declared.
 func TestCheckRefusesEachReservedHeader(t *testing.T) {
 	idParam := "        - {name: id, in: path, required: true, schema: {type: string, format: id}}\n"
-	headers := append(append([]string{}, reservedHeaders...), "Ob-Trace", "rubix-app", "X-KX-Workspace", "COOKIE")
+	headers := []string{
+		"Authorization", "Idempotency-Key", "Content-Type", "Content-Length", "Host", "Cookie", "Forwarded",
+		"X-Forwarded-For", "X-Forwarded-Host", "X-Forwarded-Proto", "X-Real-IP",
+		"Connection", "Keep-Alive", "TE", "Trailer", "Transfer-Encoding", "Upgrade",
+		"Ob-Trace", "rubix-app", "X-KX-Workspace", "COOKIE",
+	}
 	for _, header := range headers {
 		doc := strings.Replace(servedThings, idParam, idParam+"        - {name: "+header+", in: header, schema: {type: string}}\n", 1)
 		refuses(t, doc, "not a header an operation can declare")

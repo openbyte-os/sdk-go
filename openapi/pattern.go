@@ -89,11 +89,12 @@ func programSize(re *syntax.Regexp) int {
 	case syntax.OpStar, syntax.OpPlus, syntax.OpQuest:
 		return bounded(size + 2)
 	case syntax.OpRepeat:
-		copies := re.Max
-		if copies < 0 {
-			copies = re.Min + 1
+		if re.Max < 0 {
+			// x{n,} compiles as n copies and a star, each of which may be
+			// nullable and cost two instructions.
+			return bounded((size + 2) * (re.Min + 1))
 		}
-		return bounded((size + 1) * max(copies, 1))
+		return bounded((size + 1) * max(re.Max, 1))
 	case syntax.OpConcat:
 		return size
 	}

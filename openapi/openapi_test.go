@@ -97,9 +97,18 @@ func TestCheckAcceptsADefaultThatMeetsItsSchema(t *testing.T) {
         e: {type: [string, "null"], default: null}
         f: {type: boolean, default: false}
         g: {type: number, default: 1000000.0}
+        h: {type: string, minLength: 3, maxLength: 3, default: ééé}
 `, 1)
 	if _, err := Check([]byte(doc)); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestCheckAcceptsAnOperationIDOf128Bytes(t *testing.T) {
+	id := "g" + strings.Repeat("a", 127)
+	doc := strings.Replace(servedThings, "operationId: getThing", "operationId: "+id, 1)
+	if spec, err := Check([]byte(doc)); err != nil || spec.Operations[id].Path == "" {
+		t.Errorf("%v", err)
 	}
 }
 
@@ -189,6 +198,7 @@ func TestCheckRefusesWhatTheProfileHasNoPlaceFor(t *testing.T) {
 		"a relative path":                  {"  /v1/things/{id}:\n", "  v1/things/{id}:\n", "a path is absolute, of plain segments and {name} placeholders"},
 		"an operationId in snake_case":     {get, "      operationId: get_thing\n", "operation IDs are camelCase"},
 		"no operationId":                   {get, "", "needs an operationId"},
+		"an operationId too long":          {get, "      operationId: g" + strings.Repeat("a", 128) + "\n", "an operation ID is at most 128 bytes"},
 		"a route served twice":             {"paths:\n", "paths:\n  /v1/things/{key}:\n    get:\n      operationId: findThing\n      parameters:\n        - {name: key, in: path, required: true, schema: {type: string}}\n      responses: {\"204\": {description: Done.}}\n", "GET /v1/things/{key} is already served by"},
 		"a param in camelCase":             {idParam, idParam + "        - {name: pageSize, in: query, schema: {type: integer}}\n", "parameter names are snake_case"},
 		"a param declared twice":           {idParam, idParam + idParam, "path.id is declared twice"},

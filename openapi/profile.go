@@ -25,6 +25,10 @@ var (
 	errorLine = regexp.MustCompile("^`([^`]+)`: (.+)$")
 )
 
+// maxOperationID bounds an operation ID, which the platform names an
+// operation by.
+const maxOperationID = 128
+
 // reservedHeaders are the platform's and HTTP's own headers, which no
 // operation declares.
 var reservedHeaders = []string{
@@ -188,6 +192,8 @@ func (c *checker) operation(at, method, p string, op map[string]any) string {
 	switch {
 	case id == "":
 		c.fail(at, "needs an operationId")
+	case len(id) > maxOperationID:
+		c.fail(at+"/operationId", "an operation ID is at most %d bytes", maxOperationID)
 	case !camelCase.MatchString(id):
 		c.fail(at+"/operationId", "operation IDs are camelCase")
 	}
