@@ -203,3 +203,17 @@ func TestMarshalYAMLStopsAtMaxSize(t *testing.T) {
 		t.Errorf("allocated %d MB", allocated>>20)
 	}
 }
+
+// MarshalYAML writes a document up to MaxSize, and refuses one past it.
+func TestMarshalYAMLCapIsMaxSize(t *testing.T) {
+	for _, c := range []struct {
+		length int
+		fits   bool
+	}{{MaxSize - 1, true}, {MaxSize + 1, false}} {
+		text := &yaml.Node{Kind: yaml.ScalarNode, Value: strings.Repeat("a", c.length-1)}
+		out, err := MarshalYAML(text)
+		if fits := err == nil; fits != c.fits || fits && len(out) != c.length {
+			t.Errorf("%d bytes: wrote %d, %v", c.length, len(out), err)
+		}
+	}
+}
