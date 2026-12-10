@@ -112,3 +112,49 @@ func TestAnEnvelopedFailureNamesItsDeclaredError(t *testing.T) {
 		}
 	}
 }
+
+func TestAnAppsLargeIntegerKeepsItsDigits(t *testing.T) {
+	doc := catalogAPI(t)
+	rev := doc.Operations["getOffer"].Latest()
+	rev.Models["OfferRecord"].Fields = append(rev.Models["OfferRecord"].Fields, &Field{Name: "units", Schema: Schema{Type: "integer"}})
+	backend := &backendFunc{reply: func(*BackendCall) *BackendReply {
+		return jsonReply(200, `{"data": {"id": "of_1", "units": 9007199254740993}, "meta": {}}`)
+	}}
+	in := &Request{Path: map[string]string{"id": "of_1"}, Context: Context{TraceID: "tr_1"}}
+	res, err := Execute(context.Background(), doc.Operations["getOffer"], rev, in, backend, nil, Forward(doc.BasePath), Enveloped())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(res.Body), `"units":9007199254740993`) {
+		t.Fatalf("the caller received %s", res.Body)
+	}
+}
+
+func TestAnOverlongNextCursorIsTheAppsFault(t *testing.T) {
+	list := &Request{Query: url.Values{"status": {"live"}}}
+	pageWithCursor := func(n int) *BackendReply {
+		return jsonReply(200, `{"data": [], "meta": {"has_more": true, "next_cursor": "`+strings.Repeat("c", n)+`"}}`)
+	}
+	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(maxCursorLength)); err != nil {
+		t.Fatalf("a cursor of %d bytes: %v", maxCursorLength, err)
+	}
+	if _, err := forwardEnveloped(t, "listOffers", list, pageWithCursor(maxCursorLength+1)); err == nil || PublicError(err).Code != CodeUpstreamError {
+		t.Fatalf("a cursor over %d bytes: %v", maxCursorLength, err)
+	}
+}
+
+func TestAnUnwrappedPagesCursorIsText(t *testing.T) {
+	list := &Request{Query: url.Values{"status": {"live"}}}
+	for _, cursor := range []string{strings.Repeat("1", maxCursorLength+1), "true", `"` + strings.Repeat("c", maxCursorLength+1) + `"`} {
+		reply := jsonReply(200, `{"items": [], "next_cursor": `+cursor+`}`)
+		if _, _, err := forward(t, catalogAPI(t), "listOffers", list, func(*BackendCall) *BackendReply { return reply }); err == nil || PublicError(err).Code != CodeUpstreamError {
+			t.Errorf("the cursor %.20s: %v", cursor, err)
+		}
+	}
+	for _, cursor := range []string{"null", `"c2"`} {
+		reply := jsonReply(200, `{"items": [], "next_cursor": `+cursor+`}`)
+		if _, _, err := forward(t, catalogAPI(t), "listOffers", list, func(*BackendCall) *BackendReply { return reply }); err != nil {
+			t.Errorf("the cursor %s: %v", cursor, err)
+		}
+	}
+}

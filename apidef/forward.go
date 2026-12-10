@@ -105,6 +105,8 @@ func listOf(value any) []any {
 	return []any{value}
 }
 
+const maxCursorLength = 1024
+
 // forwarded checks the app's answer against the declared response.
 func (rev *Revision) forwarded(reply *BackendReply, enveloped bool) (*outcome, error) {
 	declared := rev.Responses[strconv.Itoa(reply.Status)]
@@ -116,8 +118,8 @@ func (rev *Revision) forwarded(reply *BackendReply, enveloped bool) (*outcome, e
 		if !isJSON(declared.ContentType) {
 			return &outcome{status: reply.Status, body: rawBody(reply.Body)}, nil
 		}
-		var body any
-		if err := json.Unmarshal(reply.Body, &body); err != nil {
+		body, err := decodeJSON(reply.Body)
+		if err != nil {
 			return nil, upstream("the app's answer is not JSON: %v", err)
 		}
 		page := rev.Paginated && reply.Status == http.StatusOK
@@ -137,8 +139,21 @@ func (rev *Revision) forwarded(reply *BackendReply, enveloped bool) (*outcome, e
 		default:
 			built["body"] = body
 		}
+		if err := cursorFits(built["nextCursor"]); err != nil {
+			return nil, err
+		}
 	}
 	return rev.outcome(reply.Status, built)
+}
+
+// cursorFits checks an app's next cursor: null, or text of at most
+// maxCursorLength bytes.
+func cursorFits(cursor any) error {
+	text, isText := cursor.(string)
+	if (!isText && cursor != nil) || len(text) > maxCursorLength {
+		return upstream("the app's next cursor is not text of at most %d bytes", maxCursorLength)
+	}
+	return nil
 }
 
 // appError is the declared error an app's failure stands for: the one its

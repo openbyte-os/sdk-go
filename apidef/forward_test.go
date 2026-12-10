@@ -101,7 +101,7 @@ func TestAnAppsFailureIsTheErrorItDeclares(t *testing.T) {
 		{jsonReply(202, `{}`), CodeUpstreamError},
 	} {
 		_, _, err := forward(t, doc, "getOffer", &Request{Path: map[string]string{"id": "of_1"}}, func(*BackendCall) *BackendReply { return c.reply })
-		if got := PublicError(err).Code; got != c.code {
+		if got := PublicError(err).Code; err == nil || got != c.code {
 			t.Errorf("app %d %s: %s, want %s", c.reply.Status, c.reply.Body, got, c.code)
 		}
 	}
