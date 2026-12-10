@@ -12,6 +12,7 @@ const (
 	sizeLine    = "        size: {type: integer, minimum: 1}\n"
 	notFound    = `        "404": {$ref: "#/components/responses/NotFound"}` + "\n"
 	getThingOp  = "      operationId: getThing\n"
+	leafModel   = "    Leaf: {type: object, required: [kind], properties: {kind: {type: string}}}\n"
 	errorBody   = `content: {application/json: {schema: {$ref: "#/components/schemas/ErrorEnvelope"}}}`
 )
 
@@ -47,11 +48,11 @@ func TestCheckAcceptsTheDocumentationAndSmallGaps(t *testing.T) {
 			"        at: {type: string, format: time, default: \"12:30:00.5+01:00\"}\n"+
 			"        leap: {type: string, format: time, default: \"23:59:60Z\"}\n"+
 			"        midnight: {type: string, format: time, const: \"00:00:00z\"}\n"+
-			"        small: {type: number, format: float, maximum: 3e38}\n"+
+			"        float_max: {type: number, format: float, maximum: 3.4028235e38, minimum: -3.4028235e38}\n"+
 			"        top: {type: integer, format: int32, default: 2147483647}\n"+
 			"        bottom: {type: integer, format: int64, default: -9223372036854775808}\n"+
 			"        pick: {title: Pick, externalDocs: {url: https://example.com/pick}, oneOf: [{$ref: \"#/components/schemas/Leaf\"}], discriminator: {propertyName: kind, mapping: {l: \"#/components/schemas/Leaf\"}}}\n",
-		"    Thing:\n", "    Leaf: {type: object, required: [kind], properties: {kind: {type: string}}}\n    Thing:\n")
+		"    Thing:\n", leafModel+"    Thing:\n")
 	if _, err := Check([]byte(doc)); err != nil {
 		t.Fatal(err)
 	}
@@ -103,13 +104,13 @@ func TestCheckRefusesWhatTheSmallGapsRule(t *testing.T) {
 		"a minute past 59":                     {field("{type: string, format: time, default: \"12:60:00Z\"}"), "f/default: is not a time"},
 		"an offset of 24 hours":                {field("{type: string, format: time, default: \"12:00:00+24:00\"}"), "f/default: is not a time"},
 		"a float bound past float32":           {field("{type: number, format: float, maximum: 1e300}"), "f/maximum: is outside float"},
+		"a float just past float32":            {field("{type: number, format: float, maximum: 3.5e38}"), "f/maximum: is outside float"},
 		"a float default past float32":         {field("{type: number, format: float, default: -1e39}"), "f/default: is outside float"},
 		"an int32 one past its max":            {field("{type: integer, format: int32, default: 2147483648}"), "f/default: is outside int32"},
 		"a description keyed by 1e20":          {field("{type: number, enum: [1e20], x-enum-descriptions: {\"1e20\": Big.}}"), "describes no value of the enum; a number's description is keyed by its decimal text: 100000000000000000000"},
 		"a tag with an unknown key":            {[]string{"servers:\n", "tags: [{name: things, foo: 1}]\nservers:\n"}, "#/tags/0: foo is not supported here"},
 		"a oneOf's externalDocs not a link": {[]string{sizeLine, sizeLine + "        pick: {externalDocs: {url: \"javascript:x\"}, oneOf: [{$ref: \"#/components/schemas/Leaf\"}], discriminator: {propertyName: kind, mapping: {l: \"#/components/schemas/Leaf\"}}}\n",
-			"    Thing:\n", "    Leaf: {type: object, required: [kind], properties: {kind: {type: string}}}\n    Thing:\n"}, "pick/externalDocs/url: is an absolute http or https URL"},
-		"a tag key it has no place for": {[]string{"servers:\n", "tags: [{name: things, colour: red}]\nservers:\n"}, "colour is not supported here"},
+			"    Thing:\n", leafModel + "    Thing:\n"}, "pick/externalDocs/url: is an absolute http or https URL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			refuses(t, edited(t, c.edits...), c.want)
