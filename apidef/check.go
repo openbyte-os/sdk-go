@@ -56,13 +56,16 @@ func Formatted(format, text string) bool {
 // IsID reports whether text is an ID: 1 to 255 bytes.
 func IsID(text string) bool { return text != "" && len(text) <= 255 }
 
-// IsCurrencyCode reports whether text is an ISO 4217 currency code.
+// IsCurrencyCode reports whether text has an ISO 4217 code's form: three
+// capital letters.
 func IsCurrencyCode(text string) bool { return currencyCode.MatchString(text) }
 
-// IsCountryCode reports whether text is an ISO 3166-1 alpha-2 country code.
+// IsCountryCode reports whether text has an ISO 3166-1 alpha-2 code's form:
+// two capital letters.
 func IsCountryCode(text string) bool { return countryCode.MatchString(text) }
 
-// IsLanguageTag reports whether text is a BCP 47 language tag.
+// IsLanguageTag reports whether text has a BCP 47 tag's form: a language of
+// 2 to 8 letters, then subtags of 1 to 8 letters or digits, each after a hyphen.
 func IsLanguageTag(text string) bool { return languageTag.MatchString(text) }
 
 // IsTimestamp reports whether text is an RFC 3339 timestamp.

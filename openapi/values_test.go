@@ -147,20 +147,22 @@ func TestCheckHoldsAValueToMaxDepth(t *testing.T) {
 		return edited(t, sizeLine, sizeLine+"        f: {$ref: \"#/components/schemas/Nest\"}\n",
 			"    Thing:\n", "    Nest: {type: array, items: {$ref: \"#/components/schemas/Nest\"}, examples: ["+strings.Repeat("[", depth)+strings.Repeat("]", depth)+"]}\n    Thing:\n")
 	}
-	if _, err := Check([]byte(nested(64))); err != nil {
-		t.Errorf("64 deep: %v", err)
+	if _, err := Check([]byte(nested(maxDepth))); err != nil {
+		t.Errorf("maxDepth deep: %v", err)
 	}
-	refuses(t, nested(65), "a value nests more than 64 deep")
+	refuses(t, nested(maxDepth+1), "a value nests more than 64 deep")
 }
 
-// A value whose schema reaches its model through as many $refs as the walk
-// follows is held to that model.
+// A value whose schema reaches its model through maxDepth-1 $refs, the most
+// the walk follows, is held to that model.
 func TestCheckFollowsAnAliasChainToItsModel(t *testing.T) {
 	var models strings.Builder
-	for i := range 62 {
+	// The items' $ref is the first; the aliases are the rest.
+	last := maxDepth - 2
+	for i := range last {
 		fmt.Fprintf(&models, "    A%d: {$ref: \"#/components/schemas/A%d\"}\n", i, i+1)
 	}
-	models.WriteString("    A62: {type: string}\n")
+	fmt.Fprintf(&models, "    A%d: {type: string}\n", last)
 	doc := func(value string) string {
 		return edited(t, sizeLine, sizeLine+"        f: {type: array, items: {$ref: \"#/components/schemas/A0\"}, default: ["+value+"]}\n",
 			"    Thing:\n", models.String()+"    Thing:\n")
