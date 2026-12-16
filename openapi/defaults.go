@@ -357,11 +357,11 @@ func formatted(format, text string) bool {
 	case "time":
 		return isTime(text)
 	case "currency":
-		return apidef.CurrencyCode.MatchString(text)
+		return apidef.IsCurrencyCode(text)
 	case "country":
-		return apidef.CountryCode.MatchString(text)
+		return apidef.IsCountryCode(text)
 	case "language":
-		return apidef.LanguageTag.MatchString(text)
+		return apidef.IsLanguageTag(text)
 	}
 	return apidef.Formatted(format, text)
 }

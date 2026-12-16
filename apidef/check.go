@@ -21,11 +21,9 @@ const (
 )
 
 var (
-	// CurrencyCode, CountryCode and LanguageTag are the shapes of an ISO 4217
-	// currency code, an ISO 3166-1 alpha-2 country code and a BCP 47 language tag.
-	CurrencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
-	CountryCode  = regexp.MustCompile(`^[A-Z]{2}$`)
-	LanguageTag  = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+	countryCode  = regexp.MustCompile(`^[A-Z]{2}$`)
+	languageTag  = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
 	duration     = regexp.MustCompile(`^P(\d+W|(\d+Y)?(\d+M)?(\d+D)?(T(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?)$`)
 
 	formats = map[string]*regexp.Regexp{
@@ -57,6 +55,15 @@ func Formatted(format, text string) bool {
 
 // IsID reports whether text is an ID: 1 to 255 bytes.
 func IsID(text string) bool { return text != "" && len(text) <= 255 }
+
+// IsCurrencyCode reports whether text is an ISO 4217 currency code.
+func IsCurrencyCode(text string) bool { return currencyCode.MatchString(text) }
+
+// IsCountryCode reports whether text is an ISO 3166-1 alpha-2 country code.
+func IsCountryCode(text string) bool { return countryCode.MatchString(text) }
+
+// IsLanguageTag reports whether text is a BCP 47 language tag.
+func IsLanguageTag(text string) bool { return languageTag.MatchString(text) }
 
 // IsTimestamp reports whether text is an RFC 3339 timestamp.
 func IsTimestamp(text string) bool {
@@ -198,15 +205,15 @@ func (k *checker) value(path string, s *Schema, v any) any {
 			k.fail(path, "must be a YYYY-MM-DD date")
 		}
 	case TypeCurrency:
-		if text, ok := str("a currency code"); ok && !CurrencyCode.MatchString(text) {
+		if text, ok := str("a currency code"); ok && !IsCurrencyCode(text) {
 			k.fail(path, "must be an ISO 4217 currency code")
 		}
 	case TypeCountry:
-		if text, ok := str("a country code"); ok && !CountryCode.MatchString(text) {
+		if text, ok := str("a country code"); ok && !IsCountryCode(text) {
 			k.fail(path, "must be an ISO 3166-1 alpha-2 country code")
 		}
 	case TypeLanguage:
-		if text, ok := str("a language tag"); ok && !LanguageTag.MatchString(text) {
+		if text, ok := str("a language tag"); ok && !IsLanguageTag(text) {
 			k.fail(path, "must be a BCP 47 language tag")
 		}
 	case TypeDuration:
