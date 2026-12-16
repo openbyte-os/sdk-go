@@ -11,7 +11,6 @@ import (
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 	"unicode/utf8"
 
 	"github.com/openbyte-os/sdk-go/apidef"
@@ -56,7 +55,7 @@ func (c *checker) meets(at string, value, schema any) {
 			c.fail(at, "is not true or false")
 		}
 	case typ == "array":
-		c.listValue(at, value, m)
+		c.arrayValue(at, value, m)
 	case typ == "object":
 		c.objectValue(at, value, m)
 	}
@@ -88,7 +87,7 @@ func (c *checker) variantValue(at string, value any, m map[string]any) {
 	mapping, _ := d["mapping"].(map[string]any)
 	kind, _ := object[property].(string)
 	ref, _ := mapping[kind].(string)
-	variant := c.resolved(map[string]any{"$ref": ref})
+	variant := c.resolved(c.models[strings.TrimPrefix(ref, componentSchemas)])
 	if _, isOneOf := variant["oneOf"]; variant == nil || isOneOf {
 		c.fail(at, "names no variant of the oneOf by its %s", shown(property))
 		return
@@ -96,7 +95,7 @@ func (c *checker) variantValue(at string, value any, m map[string]any) {
 	c.objectValue(at, object, variant)
 }
 
-func (c *checker) listValue(at string, value any, m map[string]any) {
+func (c *checker) arrayValue(at string, value any, m map[string]any) {
 	items, ok := value.([]any)
 	if !ok {
 		c.fail(at, "is not a list")
@@ -165,16 +164,15 @@ func (c *checker) objectValue(at string, value any, m map[string]any) {
 // requires, reporting the first it lacks.
 func (c *checker) requiredFields(at string, fields, m map[string]any) {
 	required, _ := m["required"].([]any)
-	for i, name := range required {
-		// A value holding each of a schema's names, each listed once, has at
-		// least as many fields; one past that, a name is listed twice, which
-		// the schema's own check refuses.
+	for i, item := range required {
+		// Past len(fields) names, all held, one must repeat, which
+		// objectSchema refuses; stopping keeps this linear in the value.
 		if i > len(fields) {
 			return
 		}
-		text, _ := name.(string)
-		if _, ok := fields[text]; !ok {
-			c.fail(at, "lacks the required field %s", shown(text))
+		name, _ := item.(string)
+		if _, ok := fields[name]; !ok {
+			c.fail(at, "lacks the required field %s", shown(name))
 			return
 		}
 	}
@@ -331,10 +329,9 @@ var fullTime = regexp.MustCompile(`^([01][0-9]|2[0-3]):[0-5][0-9]:([0-5][0-9]|60
 func formatted(format, text string) bool {
 	switch format {
 	case "id":
-		return text != "" && len(text) <= 255
+		return apidef.IsID(text)
 	case "date-time":
-		_, err := time.Parse(time.RFC3339Nano, text)
-		return err == nil
+		return apidef.IsTimestamp(text)
 	case "date":
 		return apidef.Date(text).Valid()
 	case "time":

@@ -8,6 +8,9 @@ import (
 	"time"
 )
 
+// pickItems are a list's items, each a oneOf of one variant, Leaf.
+const pickItems = `items: {oneOf: [{$ref: "#/components/schemas/Leaf"}], discriminator: {propertyName: kind, mapping: {l: "#/components/schemas/Leaf"}}}`
+
 // Defaults and examples of every type, each meeting its schema, are
 // accepted: lists, maps, objects, models, variants and each string format.
 func TestCheckAcceptsValuesThatMeetTheirSchemas(t *testing.T) {
@@ -19,7 +22,7 @@ func TestCheckAcceptsValuesThatMeetTheirSchemas(t *testing.T) {
 		`map: {type: object, additionalProperties: {type: array, items: {type: string}}, default: {a: [x]}, examples: [{}]}`,
 		`object: {type: object, required: [a], properties: {a: {type: string}, b: {type: [integer, "null"]}}, default: {a: x, b: null}, examples: [{a: y}]}`,
 		`leaves: {type: array, items: {$ref: "#/components/schemas/Leaf"}, default: [{kind: l}]}`,
-		`picks: {type: array, items: {oneOf: [{$ref: "#/components/schemas/Leaf"}], discriminator: {propertyName: kind, mapping: {l: "#/components/schemas/Leaf"}}}, examples: [[{kind: l}]]}`,
+		`picks: {type: array, ` + pickItems + `, examples: [[{kind: l}]]}`,
 	}
 	for format, value := range map[string]string{
 		"id": "a1", "date-time": "2026-12-16T14:31:00.5Z", "date": "2026-02-28", "time": "14:31:00Z",
@@ -54,17 +57,17 @@ func TestCheckRefusesValuesThatBreakTheirSchemas(t *testing.T) {
 		"a list example over maxItems":       {field(`{type: array, items: {type: integer}, maxItems: 1, examples: [[1, 2]]}`), "f/examples/0: holds more items than its maxItems"},
 		"a list example with a repeat":       {field(`{type: array, items: {type: integer}, uniqueItems: true, examples: [[1, 1]]}`), "f/examples/0: holds an item twice"},
 		"an object default that is no map":   {field(`{type: object, properties: {a: {type: string}}, default: nope}`), "f/default: is not an object"},
-		"an object default lacking a field":  {field(`{type: object, required: [a], properties: {a: {type: string}}, examples: [{}]}`), "f/examples/0: lacks the required field a"},
+		"an object example lacking a field":  {field(`{type: object, required: [a], properties: {a: {type: string}}, examples: [{}]}`), "f/examples/0: lacks the required field a"},
 		"an object default with another key": {field(`{type: object, properties: {a: {type: string}}, default: {b: x}}`), "f/default: b is not a field of the object"},
 		"an object field of another type":    {field(`{type: object, properties: {a: {type: string}}, default: {a: 1}}`), "f/default/a: is not a string"},
 		"a null field, not nullable":         {field(`{type: object, properties: {a: {type: string}}, default: {a: null}}`), "f/default/a: is null"},
 		"a map entry of another type":        {field(`{type: object, additionalProperties: {type: integer}, default: {a: x}}`), "f/default/a: is not a number"},
 		"a model item that breaks it":        {field(`{type: array, items: {$ref: "#/components/schemas/Leaf"}, default: [{kind: 1}]}`), "f/default/0/kind: is not a string"},
-		"a variant no mapping names": {field(`{type: array, items: {oneOf: [{$ref: "#/components/schemas/Leaf"}], discriminator: {propertyName: kind, mapping: {l: "#/components/schemas/Leaf"}}}, default: [{kind: m}]}`),
+		"a variant no mapping names": {field(`{type: array, ` + pickItems + `, default: [{kind: m}]}`),
 			"f/default/0: names no variant of the oneOf by its kind"},
-		"a variant that is no object": {field(`{type: array, items: {oneOf: [{$ref: "#/components/schemas/Leaf"}], discriminator: {propertyName: kind, mapping: {l: "#/components/schemas/Leaf"}}}, default: [l]}`),
+		"a variant that is no object": {field(`{type: array, ` + pickItems + `, default: [l]}`),
 			"f/default/0: is not an object"},
-		"a variant's field that breaks it": {field(`{type: array, items: {oneOf: [{$ref: "#/components/schemas/Leaf"}], discriminator: {propertyName: kind, mapping: {l: "#/components/schemas/Leaf"}}}, default: [{kind: l, size: 1}]}`),
+		"a variant's field that breaks it": {field(`{type: array, ` + pickItems + `, default: [{kind: l, size: 1}]}`),
 			"f/default/0: size is not a field of the object"},
 		"a boolean list with a repeat":         {field(`{type: array, items: {type: boolean}, uniqueItems: true, default: [true, true]}`), "f/default: holds an item twice"},
 		"an object in a unique list":           {field(`{type: array, items: {type: string}, uniqueItems: true, examples: [[{a: x}]]}`), "f/examples/0/0: is not a string"},

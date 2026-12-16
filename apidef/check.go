@@ -55,6 +55,15 @@ func Formatted(format, text string) bool {
 	return pattern != nil && pattern.MatchString(text)
 }
 
+// IsID reports whether text is an ID: 1 to 255 bytes.
+func IsID(text string) bool { return text != "" && len(text) <= 255 }
+
+// IsTimestamp reports whether text is an RFC 3339 timestamp.
+func IsTimestamp(text string) bool {
+	_, err := time.Parse(time.RFC3339Nano, text)
+	return err == nil
+}
+
 // rawBody is a request or response body carried as bytes, for content types
 // other than JSON.
 type rawBody []byte
@@ -177,14 +186,12 @@ func (k *checker) value(path string, s *Schema, v any) any {
 			k.fail(path, "%q is not one of the listed values", text)
 		}
 	case TypeID:
-		if text, ok := str("an ID"); ok && (text == "" || len(text) > 255) {
+		if text, ok := str("an ID"); ok && !IsID(text) {
 			k.fail(path, "must be an ID of 1 to 255 characters")
 		}
 	case TypeTimestamp:
-		if text, ok := str("a timestamp"); ok {
-			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
-				k.fail(path, "must be an RFC 3339 timestamp")
-			}
+		if text, ok := str("a timestamp"); ok && !IsTimestamp(text) {
+			k.fail(path, "must be an RFC 3339 timestamp")
 		}
 	case TypeDate:
 		if text, ok := str("a date"); ok && !Date(text).Valid() {
