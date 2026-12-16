@@ -74,6 +74,7 @@ func TestCheckRefusesValuesThatBreakTheirSchemas(t *testing.T) {
 		"a default of an empty enum":           {field(`{type: string, enum: [], default: a}`), "f/enum: an enum needs at least one value"},
 		"an object in an enum":                 {field(`{type: string, enum: [{a: x}], default: a}`), "f/enum/0: must be a string"},
 		"a required field listed twice":        {field(`{type: object, required: [a, a], properties: {a: {type: string}}}`), "f/required: lists a twice"},
+		"a variant lacking its discriminator":  {field("{type: array, " + pickItems + ", default: [{}]}"), "f/default/0: lacks its discriminator kind"},
 		"a negative minLength":                 {field(`{type: string, minLength: -1}`), "f/minLength: is a whole number, 0 or more"},
 		"a fractional maxLength":               {field(`{type: string, maxLength: 1.5}`), "f/maxLength: is a whole number, 0 or more"},
 		"a negative minItems":                  {field(`{type: array, items: {type: string}, minItems: -1}`), "f/minItems: is a whole number, 0 or more"},
@@ -136,4 +137,48 @@ func TestCheckReadsARepeatedRequiredNameQuickly(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("took %v", took)
 	}
+}
+
+// A value nesting past maxDepth, through a model that holds itself, is
+// refused once, where it passes the bound.
+func TestCheckRefusesADeepValueOnce(t *testing.T) {
+	deep := strings.Repeat("[", 70) + strings.Repeat("]", 70)
+	doc := edited(t, sizeLine, sizeLine+"        f: {$ref: \"#/components/schemas/Nest\"}\n",
+		"    Thing:\n", "    Nest: {type: array, items: {$ref: \"#/components/schemas/Nest\"}, examples: ["+deep+"]}\n    Thing:\n")
+	_, err := Check([]byte(doc))
+	if err == nil || strings.Count(err.Error(), "a value nests more than 64 deep") != 1 {
+		t.Errorf("got %.600v", err)
+	}
+}
+
+// Each item of a value is charged as an item of a schema is: by the length of
+// its location, so a long one spends the budget.
+func TestCheckChargesAValueAtALongLocation(t *testing.T) {
+	key := strings.Repeat("a", 250)
+	at := func(schema string) string {
+		return key + ": {type: object, properties: {" + key + ": {type: object, properties: {" + key + ": " + schema + "}}}}"
+	}
+	items := strings.TrimSuffix(strings.Repeat("0, ", 30000), ", ")
+	refuses(t, edited(t, sizeLine, sizeLine+"        "+at("{type: array, items: {type: integer}, examples: [["+items+"]]}")+"\n"),
+		"the definition is too large")
+	entries := make([]string, 30000)
+	for i := range entries {
+		entries[i] = fmt.Sprintf("b%d: x", i)
+	}
+	fields := strings.Join(entries, ", ")
+	refuses(t, edited(t, sizeLine, sizeLine+"        "+at("{type: object, additionalProperties: {type: string}, examples: [{"+fields+"}]}")+"\n"),
+		"the definition is too large")
+}
+
+// A value whose schema's $refs pass maxDepth models, so reach none, is
+// refused.
+func TestCheckRefusesAValueBeyondALongRefChain(t *testing.T) {
+	var models strings.Builder
+	for i := range 65 {
+		fmt.Fprintf(&models, "    A%d: {$ref: \"#/components/schemas/A%d\"}\n", i, i+1)
+	}
+	models.WriteString("    A65: {type: string}\n")
+	doc := edited(t, sizeLine, sizeLine+"        f: {type: array, items: {$ref: \"#/components/schemas/A0\"}, default: [1]}\n",
+		"    Thing:\n", models.String()+"    Thing:\n")
+	refuses(t, doc, "f/default/0: its schema's $refs reach no model")
 }

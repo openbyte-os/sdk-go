@@ -36,7 +36,17 @@ func (c *checker) checkValues(at string, m map[string]any) {
 // meets checks a value meets a schema: its model, when it is a $ref, and the
 // variant its discriminator names, when it is a oneOf.
 func (c *checker) meets(at string, value, schema any) {
+	c.valueDepth++
+	defer func() { c.valueDepth-- }()
+	if c.valueDepth > maxDepth {
+		c.fail(at, "a value nests more than %d deep", maxDepth)
+		return
+	}
 	m := c.resolved(schema)
+	if m == nil {
+		c.fail(at, "its schema's $refs reach no model")
+		return
+	}
 	if _, isOneOf := m["oneOf"]; isOneOf {
 		c.variantValue(at, value, m)
 		return
@@ -85,7 +95,11 @@ func (c *checker) variantValue(at string, value any, m map[string]any) {
 	d, _ := m["discriminator"].(map[string]any)
 	property, _ := d["propertyName"].(string)
 	mapping, _ := d["mapping"].(map[string]any)
-	kind, _ := object[property].(string)
+	kind, isText := object[property].(string)
+	if !isText {
+		c.fail(at, "lacks its discriminator %s", shown(property))
+		return
+	}
 	ref, _ := mapping[kind].(string)
 	variant := c.resolved(c.models[strings.TrimPrefix(ref, componentSchemas)])
 	if _, isOneOf := variant["oneOf"]; variant == nil || isOneOf {
@@ -99,6 +113,9 @@ func (c *checker) arrayValue(at string, value any, m map[string]any) {
 	items, ok := value.([]any)
 	if !ok {
 		c.fail(at, "is not a list")
+		return
+	}
+	if !c.spendItems(at, len(items)) {
 		return
 	}
 	c.countWithin(at, len(items), m, "items", "minItems", "maxItems")
@@ -140,6 +157,9 @@ func (c *checker) objectValue(at string, value any, m map[string]any) {
 	fields, ok := value.(map[string]any)
 	if !ok {
 		c.fail(at, "is not an object")
+		return
+	}
+	if !c.spendItems(at, len(fields)) {
 		return
 	}
 	if entry, isMap := m["additionalProperties"].(map[string]any); isMap {

@@ -42,8 +42,9 @@ type checker struct {
 	values int
 	// costs are each model's and shared response's valueCost, by $ref.
 	costs map[string]int
-	// depth is how deep the schema being checked nests.
-	depth int
+	// depth is how deep the schema being checked nests, and valueDepth the
+	// default or example being checked.
+	depth, valueDepth int
 	// owner is the model being checked, or "" for the operations; uses are
 	// the models each owner names, with where it first does.
 	owner string
