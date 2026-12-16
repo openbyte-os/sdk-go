@@ -83,6 +83,8 @@ func TestCheckRefusesValuesThatBreakTheirSchemas(t *testing.T) {
 		"a null permission":                    {[]string{"x-ob-permissions: [api.things.read]", "x-ob-permissions: [api.things.read, null]"}, "x-ob-permissions/1: must be a name"},
 		"a blank permission":                   {[]string{"x-ob-permissions: [api.things.read]", `x-ob-permissions: [" \t"]`}, "x-ob-permissions/0: must be a name"},
 		"a blank tag":                          {[]string{"tags: [things]", `tags: [things, " "]`}, "tags/1: must be a name"},
+		"a permission with a space before it":  {[]string{"x-ob-permissions: [api.things.read]", `x-ob-permissions: [" api.things.read"]`}, "x-ob-permissions/0: must be a name"},
+		"a tag with a space after it":          {[]string{"tags: [things]", `tags: [things, "things "]`}, "tags/1: must be a name"},
 		"a null tag":                           {[]string{"tags: [things]", "tags: [things, null]"}, "tags/1: must be a name"},
 		"an email default that is none":        {field(`{type: string, format: email, default: nope}`), "f/default: is not of the format email"},
 		"a uuid example that is none":          {field(`{type: string, format: uuid, examples: [nope]}`), "f/examples/0: is not of the format uuid"},
