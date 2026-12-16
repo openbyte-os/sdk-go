@@ -81,6 +81,8 @@ func TestCheckRefusesValuesThatBreakTheirSchemas(t *testing.T) {
 		"a fractional maxItems":                {field(`{type: array, items: {type: string}, maxItems: 1.5}`), "f/maxItems: is a whole number, 0 or more"},
 		"an empty permission":                  {[]string{"x-ob-permissions: [api.things.read]", `x-ob-permissions: ["", api.things.read]`}, "x-ob-permissions/0: must be a name"},
 		"a null permission":                    {[]string{"x-ob-permissions: [api.things.read]", "x-ob-permissions: [api.things.read, null]"}, "x-ob-permissions/1: must be a name"},
+		"a blank permission":                   {[]string{"x-ob-permissions: [api.things.read]", `x-ob-permissions: [" \t"]`}, "x-ob-permissions/0: must be a name"},
+		"a blank tag":                          {[]string{"tags: [things]", `tags: [things, " "]`}, "tags/1: must be a name"},
 		"a null tag":                           {[]string{"tags: [things]", "tags: [things, null]"}, "tags/1: must be a name"},
 		"an email default that is none":        {field(`{type: string, format: email, default: nope}`), "f/default: is not of the format email"},
 		"a uuid example that is none":          {field(`{type: string, format: uuid, examples: [nope]}`), "f/examples/0: is not of the format uuid"},
@@ -120,7 +122,7 @@ func TestCheckReadsALargeExampleQuickly(t *testing.T) {
 
 // An object value is reported once, for the first required field it lacks.
 func TestCheckReportsTheFirstRequiredFieldLacking(t *testing.T) {
-	_, err := Check([]byte(edited(t, sizeLine, sizeLine+"        f: {type: object, required: [a, b], properties: {a: {type: string}, b: {type: string}}, default: {}}\n")))
+	_, err := Check([]byte(edited(t, sizeLine, sizeLine+"        f: {type: object, required: [a, b, c], properties: {a: {type: string}, b: {type: string}, c: {type: string}}, default: {c: x}}\n")))
 	if err == nil || !strings.Contains(err.Error(), "f/default: lacks the required field a") || strings.Contains(err.Error(), "field b") {
 		t.Errorf("got %v", err)
 	}
@@ -137,6 +139,36 @@ func TestCheckReadsARepeatedRequiredNameQuickly(t *testing.T) {
 	if took := time.Since(start); took > time.Second {
 		t.Errorf("took %v", took)
 	}
+}
+
+// A value nests up to maxDepth deep, and no deeper.
+func TestCheckHoldsAValueToMaxDepth(t *testing.T) {
+	nested := func(depth int) string {
+		return edited(t, sizeLine, sizeLine+"        f: {$ref: \"#/components/schemas/Nest\"}\n",
+			"    Thing:\n", "    Nest: {type: array, items: {$ref: \"#/components/schemas/Nest\"}, examples: ["+strings.Repeat("[", depth)+strings.Repeat("]", depth)+"]}\n    Thing:\n")
+	}
+	if _, err := Check([]byte(nested(64))); err != nil {
+		t.Errorf("64 deep: %v", err)
+	}
+	refuses(t, nested(65), "a value nests more than 64 deep")
+}
+
+// A value whose schema reaches its model through as many $refs as the walk
+// follows is held to that model.
+func TestCheckFollowsAnAliasChainToItsModel(t *testing.T) {
+	var models strings.Builder
+	for i := range 62 {
+		fmt.Fprintf(&models, "    A%d: {$ref: \"#/components/schemas/A%d\"}\n", i, i+1)
+	}
+	models.WriteString("    A62: {type: string}\n")
+	doc := func(value string) string {
+		return edited(t, sizeLine, sizeLine+"        f: {type: array, items: {$ref: \"#/components/schemas/A0\"}, default: ["+value+"]}\n",
+			"    Thing:\n", models.String()+"    Thing:\n")
+	}
+	if _, err := Check([]byte(doc("x"))); err != nil {
+		t.Errorf("a string: %v", err)
+	}
+	refuses(t, doc("1"), "f/default/0: is not a string")
 }
 
 // A value nesting past maxDepth, through a model that holds itself, is

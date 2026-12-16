@@ -226,12 +226,12 @@ func (c *checker) texts(at string, v any) []string {
 	return out
 }
 
-// names are a list's names, each a string of one or more characters.
+// names are a list's names, each a string holding more than whitespace.
 func (c *checker) names(at string, v any) []string {
 	names := c.texts(at, v)
 	for i, name := range names {
-		if name == "" {
-			c.fail(fmt.Sprintf("%s/%d", at, i), "must be a name, a string of one or more characters")
+		if strings.TrimSpace(name) == "" {
+			c.fail(fmt.Sprintf("%s/%d", at, i), "must be a name, a string holding more than whitespace")
 		}
 	}
 	return names
