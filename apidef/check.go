@@ -21,9 +21,11 @@ const (
 )
 
 var (
-	currencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
-	countryCode  = regexp.MustCompile(`^[A-Z]{2}$`)
-	languageTag  = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
+	// CurrencyCode, CountryCode and LanguageTag are the shapes of an ISO 4217
+	// currency code, an ISO 3166-1 alpha-2 country code and a BCP 47 language tag.
+	CurrencyCode = regexp.MustCompile(`^[A-Z]{3}$`)
+	CountryCode  = regexp.MustCompile(`^[A-Z]{2}$`)
+	LanguageTag  = regexp.MustCompile(`^[A-Za-z]{2,8}(-[A-Za-z0-9]{1,8})*$`)
 	duration     = regexp.MustCompile(`^P(\d+W|(\d+Y)?(\d+M)?(\d+D)?(T(\d+H)?(\d+M)?(\d+(\.\d+)?S)?)?)$`)
 
 	formats = map[string]*regexp.Regexp{
@@ -37,8 +39,8 @@ var (
 	}
 )
 
-// formatted reports whether text has the named format.
-func formatted(format, text string) bool {
+// Formatted reports whether text has the named format, one of Formats.
+func Formatted(format, text string) bool {
 	switch format {
 	case "uri":
 		u, err := url.Parse(text)
@@ -135,7 +137,7 @@ func (k *checker) value(path string, s *Schema, v any) any {
 					k.fail(path, "does not match the expected format")
 				}
 			}
-			if s.Format != "" && !formatted(s.Format, text) {
+			if s.Format != "" && !Formatted(s.Format, text) {
 				k.fail(path, "must be %s", strings.ToLower(Formats[s.Format][:1])+Formats[s.Format][1:])
 			}
 		}
@@ -189,15 +191,15 @@ func (k *checker) value(path string, s *Schema, v any) any {
 			k.fail(path, "must be a YYYY-MM-DD date")
 		}
 	case TypeCurrency:
-		if text, ok := str("a currency code"); ok && !currencyCode.MatchString(text) {
+		if text, ok := str("a currency code"); ok && !CurrencyCode.MatchString(text) {
 			k.fail(path, "must be an ISO 4217 currency code")
 		}
 	case TypeCountry:
-		if text, ok := str("a country code"); ok && !countryCode.MatchString(text) {
+		if text, ok := str("a country code"); ok && !CountryCode.MatchString(text) {
 			k.fail(path, "must be an ISO 3166-1 alpha-2 country code")
 		}
 	case TypeLanguage:
-		if text, ok := str("a language tag"); ok && !languageTag.MatchString(text) {
+		if text, ok := str("a language tag"); ok && !LanguageTag.MatchString(text) {
 			k.fail(path, "must be a BCP 47 language tag")
 		}
 	case TypeDuration:

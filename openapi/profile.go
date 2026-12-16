@@ -56,7 +56,7 @@ var operationKeys = func() []string {
 // checkDocument checks a served document's values against the profile.
 func checkDocument(doc map[string]any) (*Spec, error) {
 	c := &checker{expanding: map[string]bool{}, variants: map[string]bool{}, costs: map[string]int{}, uses: map[string]map[string]string{},
-		patterns: map[string]*pattern{}, usedShared: map[string]bool{}, usedTags: map[string]bool{}}
+		patterns: map[string]*pattern{}, sets: map[*any]map[any]bool{}, usedShared: map[string]bool{}, usedTags: map[string]bool{}}
 	spec := c.document(doc)
 	if err := c.errs.err(); err != nil {
 		return nil, err
@@ -178,11 +178,11 @@ func (c *checker) operation(at, method, p string, op map[string]any) string {
 	c.text(at+"/summary", op["summary"])
 	c.text(at+"/description", op["description"])
 	c.externalDocs(at+"/externalDocs", op["externalDocs"])
-	for _, tag := range c.texts(at+"/tags", op["tags"]) {
+	for _, tag := range c.names(at+"/tags", op["tags"]) {
 		c.usedTags[tag] = true
 	}
 	c.flag(at+"/deprecated", op["deprecated"])
-	c.texts(at+"/x-ob-permissions", op["x-ob-permissions"])
+	c.names(at+"/x-ob-permissions", op["x-ob-permissions"])
 	paginated := c.flag(at+"/x-ob-paginated", op["x-ob-paginated"])
 	c.params(at, p, paginated, op["parameters"])
 	if body, ok := op["requestBody"]; ok {

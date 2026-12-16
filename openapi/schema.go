@@ -50,6 +50,8 @@ type checker struct {
 	uses  map[string]map[string]string
 	// patterns are the patterns already read.
 	patterns map[string]*pattern
+	// sets are the enums read as sets, by their first item.
+	sets map[*any]map[any]bool
 	// usedShared are the shared responses an operation uses, and usedTags
 	// the tags one names.
 	usedShared, usedTags map[string]bool
@@ -223,6 +225,17 @@ func (c *checker) texts(at string, v any) []string {
 	return out
 }
 
+// names are a list's names, each a string of one or more characters.
+func (c *checker) names(at string, v any) []string {
+	names := c.texts(at, v)
+	for i, name := range names {
+		if name == "" {
+			c.fail(fmt.Sprintf("%s/%d", at, i), "must be a name, a string of one or more characters")
+		}
+	}
+	return names
+}
+
 // hasDefault reports whether a schema sets a default, null included.
 func hasDefault(schema map[string]any) bool {
 	_, ok := schema["default"]
@@ -327,14 +340,11 @@ func (c *checker) schema(at string, v any) {
 	case "string":
 		c.allowKeys(at, m, append(scalar, "format", "enum", "x-enum-descriptions", "minLength", "maxLength", "pattern")...)
 		c.stringSchema(at, m)
-		c.checkValues(at, typ, m)
 	case "integer", "number":
 		c.allowKeys(at, m, append(scalar, "format", "enum", "x-enum-descriptions", "minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf")...)
 		c.numberSchema(at, typ, m)
-		c.checkValues(at, typ, m)
 	case "boolean":
 		c.allowKeys(at, m, scalar...)
-		c.checkValues(at, typ, m)
 	case "array":
 		c.allowKeys(at, m, append(annotations, "items", "minItems", "maxItems", "uniqueItems")...)
 		c.arraySchema(at, m)
@@ -345,6 +355,7 @@ func (c *checker) schema(at string, v any) {
 	default:
 		c.fail(at+"/type", "%s is not a type here: string, integer, number, boolean, array or object", shown(typ))
 	}
+	c.checkValues(at, m)
 	c.annotate(at, m)
 }
 
@@ -494,7 +505,7 @@ func (c *checker) bounds(at string, m map[string]any, minKey, maxKey string, exc
 
 func (c *checker) arraySchema(at string, m map[string]any) {
 	c.schema(at+"/items", m["items"])
-	c.bounds(at, m, "minItems", "maxItems")
+	c.counts(at, m, "minItems", "maxItems")
 	if c.flag(at+"/uniqueItems", m["uniqueItems"]) && !c.isScalar(m["items"]) {
 		c.fail(at+"/uniqueItems", "unique holds an array of scalars to distinct items")
 	}
@@ -502,16 +513,9 @@ func (c *checker) arraySchema(at string, m map[string]any) {
 
 // isScalar reports whether a schema, its $refs followed, is of a scalar type.
 func (c *checker) isScalar(v any) bool {
-	for range maxDepth {
-		m, _ := v.(map[string]any)
-		ref, isRef := m["$ref"].(string)
-		if !isRef {
-			typ := typeName(m)
-			return m["oneOf"] == nil && typ != "" && typ != "object" && typ != "array"
-		}
-		v = c.models[strings.TrimPrefix(ref, componentSchemas)]
-	}
-	return false
+	m := c.resolved(v)
+	typ := typeName(m)
+	return m["oneOf"] == nil && typ != "" && typ != "object" && typ != "array"
 }
 
 func (c *checker) stringSchema(at string, m map[string]any) {
@@ -520,7 +524,7 @@ func (c *checker) stringSchema(at string, m map[string]any) {
 			c.fail(at+"/pattern", "%s", p.problem)
 		}
 	}
-	c.bounds(at, m, "minLength", "maxLength")
+	c.counts(at, m, "minLength", "maxLength")
 	format := c.text(at+"/format", m["format"])
 	if format != "" && !slices.Contains(formats, format) {
 		c.fail(at+"/format", "%s is not a format of the profile: %s", shown(format), strings.Join(formats, ", "))
@@ -564,37 +568,15 @@ func (c *checker) enumSchema(at string, listed []string, described any) {
 // mapBoundKeys bound how many entries a map holds.
 var mapBoundKeys = []string{"minProperties", "maxProperties"}
 
-// mapBounds checks a map's bounds on its entries are whole numbers, 0 or
-// more, that leave a count within them, and that its default and example
-// hold such a count.
-func (c *checker) mapBounds(at string, m map[string]any) {
-	for _, key := range mapBoundKeys {
+// counts checks a schema's bounds on a count, of characters, items or
+// entries, are whole numbers, 0 or more, that leave a count within them.
+func (c *checker) counts(at string, m map[string]any, minKey, maxKey string) {
+	for _, key := range []string{minKey, maxKey} {
 		if bound, ok := m[key]; ok && !wholeCount(bound) {
 			c.fail(at+"/"+key, "is a whole number, 0 or more")
 		}
 	}
-	c.bounds(at, m, "minProperties", "maxProperties")
-	c.entryCountsWithin(at, m)
-}
-
-// entryCountsWithin checks a map's default and example hold a count of
-// entries within its bounds.
-func (c *checker) entryCountsWithin(at string, m map[string]any) {
-	values := slices.Clone(c.list(at+"/examples", m["examples"]))
-	if def, ok := m["default"]; ok {
-		values = append(values, def)
-	}
-	low, high := numberOf(m["minProperties"]), numberOf(m["maxProperties"])
-	for _, value := range values {
-		entries, isMap := value.(map[string]any)
-		if !isMap {
-			continue
-		}
-		count := float64(len(entries))
-		if low != nil && count < *low || high != nil && count > *high {
-			c.fail(at, "a default or example holds a count of entries outside minProperties and maxProperties")
-		}
-	}
+	c.bounds(at, m, minKey, maxKey)
 }
 
 // wholeCount reports whether v is a whole number, 0 or more.
@@ -635,7 +617,7 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 			c.fail(at+"/additionalProperties", "a map has no properties")
 		}
 		c.schema(at+"/additionalProperties", extra)
-		c.mapBounds(at, m)
+		c.counts(at, m, "minProperties", "maxProperties")
 		return
 	}
 	for _, key := range mapBoundKeys {
@@ -645,6 +627,9 @@ func (c *checker) objectSchema(at string, m map[string]any) {
 	}
 	required := map[string]bool{}
 	for _, name := range c.texts(at+"/required", m["required"]) {
+		if required[name] {
+			c.fail(at+"/required", "lists %s twice", shown(name))
+		}
 		required[name] = true
 	}
 	for _, name := range slices.Sorted(maps.Keys(required)) {
