@@ -117,9 +117,10 @@ func TestGlobalAppID_Validate(t *testing.T) {
 		{"vendor ending with hyphen", GlobalAppID{VendorID: "vendor-", AppID: "my-app"}, false, true},
 		{"app starting with hyphen", GlobalAppID{VendorID: "my-vendor", AppID: "-app"}, false, true},
 		{"numeric ids", GlobalAppID{VendorID: "123", AppID: "456"}, false, false},
-		{"reserved vendor ch", GlobalAppID{VendorID: "ch", AppID: "translate"}, false, false},
-		{"reserved vendor kx", GlobalAppID{VendorID: "kx", AppID: "workspace"}, false, false},
-		{"other 2-char vendor", GlobalAppID{VendorID: "ab", AppID: "my-app"}, false, true},
+		{"single-character vendor", GlobalAppID{VendorID: "a", AppID: "my-app"}, false, false},
+		{"two-character vendor", GlobalAppID{VendorID: "xy", AppID: "my-app"}, false, false},
+		{"digit in short vendor", GlobalAppID{VendorID: "a2", AppID: "my-app"}, false, false},
+		{"slash in vendor", GlobalAppID{VendorID: "a/b", AppID: "my-app"}, false, true},
 		{"2-char app", GlobalAppID{VendorID: "my-vendor", AppID: "ch"}, false, true},
 	}
 

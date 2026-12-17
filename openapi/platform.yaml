@@ -1,0 +1,58 @@
+components:
+  schemas:
+    Meta:
+      type: object
+      description: The platform's details of a call, which the gateway writes.
+      properties:
+        trace_id: {type: string, description: "The ID of the call's trace. The gateway writes it; an app leaves it out."}
+    PageMeta:
+      type: object
+      description: Where a page sits in the list it is from.
+      required: [has_more, next_cursor]
+      properties:
+        has_more: {type: boolean, description: Whether a page follows this one.}
+        next_cursor: {type: [string, "null"], description: "The cursor to the next page, null on the last."}
+        trace_id: {type: string, description: "The ID of the call's trace. The gateway writes it; an app leaves it out."}
+    ErrorEnvelope:
+      type: object
+      description: The body of a failed call.
+      required: [error, meta]
+      properties:
+        error:
+          type: object
+          required: [code]
+          properties:
+            type:
+              type: string
+              description: |-
+                What kind of failure it is. More kinds may be added; treat a missing or unlisted kind as operation.
+
+                - invalid_request: a request the caller can correct.
+                - authentication: the caller is not authenticated.
+                - permission: the caller may not make this call.
+                - conflict: a request that clashes with another using the same idempotency key.
+                - rate_limit: too many calls; try again later.
+                - operation: a code the operation declares; the request was valid and the operation refused it.
+                - platform: a failure of the platform or the app behind it.
+            code: {type: string, description: "Which failure it is: one of the operation's error codes, or one of the platform's own, such as validation_failed."}
+            message: {type: string, description: "What the code means: the operation's description of a code it declares, or the platform's text for one of its own."}
+            param: {type: string, description: "Where the first request value at fault is, such as body.email or query.limit."}
+            errors:
+              type: array
+              description: The request values at fault, for validation_failed.
+              items:
+                type: object
+                required: [param, code, message]
+                properties:
+                  param: {type: string, description: "Where the value is, such as body.email or query.limit."}
+                  code:
+                    type: string
+                    description: |-
+                      What is wrong with the value. More codes may be added; treat an unlisted code as invalid.
+
+                      - required: the value is missing.
+                      - unknown: the value names a field or parameter the operation does not have.
+                      - invalid: the value does not meet the contract.
+                  message: {type: string, description: What is wrong with the value.}
+            doc_url: {type: string, description: Where the code is documented.}
+        meta: {$ref: "#/components/schemas/Meta"}

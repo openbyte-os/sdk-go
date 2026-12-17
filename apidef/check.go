@@ -37,8 +37,8 @@ var (
 	}
 )
 
-// formatted reports whether text has the named format.
-func formatted(format, text string) bool {
+// Formatted reports whether text has the named format, one of Formats.
+func Formatted(format, text string) bool {
 	switch format {
 	case "uri":
 		u, err := url.Parse(text)
@@ -51,6 +51,27 @@ func formatted(format, text string) bool {
 	}
 	pattern := formats[format]
 	return pattern != nil && pattern.MatchString(text)
+}
+
+// IsID reports whether text is an ID: 1 to 255 bytes.
+func IsID(text string) bool { return text != "" && len(text) <= 255 }
+
+// IsCurrencyCode reports whether text has an ISO 4217 code's form: three
+// capital letters.
+func IsCurrencyCode(text string) bool { return currencyCode.MatchString(text) }
+
+// IsCountryCode reports whether text has an ISO 3166-1 alpha-2 code's form:
+// two capital letters.
+func IsCountryCode(text string) bool { return countryCode.MatchString(text) }
+
+// IsLanguageTag reports whether text has a BCP 47 tag's form: a language of
+// 2 to 8 letters, then subtags of 1 to 8 letters or digits, each after a hyphen.
+func IsLanguageTag(text string) bool { return languageTag.MatchString(text) }
+
+// IsTimestamp reports whether text is an RFC 3339 timestamp.
+func IsTimestamp(text string) bool {
+	_, err := time.Parse(time.RFC3339Nano, text)
+	return err == nil
 }
 
 // rawBody is a request or response body carried as bytes, for content types
@@ -135,7 +156,7 @@ func (k *checker) value(path string, s *Schema, v any) any {
 					k.fail(path, "does not match the expected format")
 				}
 			}
-			if s.Format != "" && !formatted(s.Format, text) {
+			if s.Format != "" && !Formatted(s.Format, text) {
 				k.fail(path, "must be %s", strings.ToLower(Formats[s.Format][:1])+Formats[s.Format][1:])
 			}
 		}
@@ -175,29 +196,27 @@ func (k *checker) value(path string, s *Schema, v any) any {
 			k.fail(path, "%q is not one of the listed values", text)
 		}
 	case TypeID:
-		if text, ok := str("an ID"); ok && (text == "" || len(text) > 255) {
+		if text, ok := str("an ID"); ok && !IsID(text) {
 			k.fail(path, "must be an ID of 1 to 255 characters")
 		}
 	case TypeTimestamp:
-		if text, ok := str("a timestamp"); ok {
-			if _, err := time.Parse(time.RFC3339Nano, text); err != nil {
-				k.fail(path, "must be an RFC 3339 timestamp")
-			}
+		if text, ok := str("a timestamp"); ok && !IsTimestamp(text) {
+			k.fail(path, "must be an RFC 3339 timestamp")
 		}
 	case TypeDate:
 		if text, ok := str("a date"); ok && !Date(text).Valid() {
 			k.fail(path, "must be a YYYY-MM-DD date")
 		}
 	case TypeCurrency:
-		if text, ok := str("a currency code"); ok && !currencyCode.MatchString(text) {
+		if text, ok := str("a currency code"); ok && !IsCurrencyCode(text) {
 			k.fail(path, "must be an ISO 4217 currency code")
 		}
 	case TypeCountry:
-		if text, ok := str("a country code"); ok && !countryCode.MatchString(text) {
+		if text, ok := str("a country code"); ok && !IsCountryCode(text) {
 			k.fail(path, "must be an ISO 3166-1 alpha-2 country code")
 		}
 	case TypeLanguage:
-		if text, ok := str("a language tag"); ok && !languageTag.MatchString(text) {
+		if text, ok := str("a language tag"); ok && !IsLanguageTag(text) {
 			k.fail(path, "must be a BCP 47 language tag")
 		}
 	case TypeDuration:

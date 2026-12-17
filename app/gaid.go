@@ -109,13 +109,12 @@ func NewScopedKey(key string, gaid *GlobalAppID) ScopedKey {
 	return ScopedKey{Key: key, GlobalAppID: *gaid}
 }
 
-// reservedVendorIDs are platform vendors whose IDs predate the 3-character minimum.
-var reservedVendorIDs = map[string]bool{"ch": true, "kx": true}
+var vendorIDPattern = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]*[a-z0-9])?$`)
 
-// ValidateVendorID verifies a vendor ID, allowing the reserved platform vendors
+// ValidateVendorID checks the syntax of a vendor ID.
 func ValidateVendorID(input string) error {
-	if reservedVendorIDs[input] {
-		return nil
+	if !vendorIDPattern.MatchString(input) {
+		return ErrInvalidID
 	}
-	return ValidateID(input)
+	return nil
 }
