@@ -10,6 +10,8 @@ import (
 // openapi/platform.yaml; a type added here is added there too.
 func TestEveryErrorIsOfAListedType(t *testing.T) {
 	listed := []string{ErrorInvalidRequest, ErrorAuthentication, ErrorPermission, ErrorConflict, ErrorRateLimit, ErrorOperation, ErrorPlatform}
+	// errorTypes holds only the platform's own codes; every other code is an
+	// operation's.
 	types := append(slices.Collect(maps.Values(errorTypes)), ErrorOperation)
 	slices.Sort(listed)
 	slices.Sort(types)

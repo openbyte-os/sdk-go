@@ -65,7 +65,7 @@ func TestThePlatformModelsRefuseWhatTheWireNeverHolds(t *testing.T) {
 	}
 }
 
-// listed are the values a description lists, one "- value: meaning" a line.
+// listed returns the values a description lists as "- value: meaning" lines, sorted.
 func listed(t *testing.T, schema any, path ...string) []string {
 	t.Helper()
 	for _, key := range path {
@@ -73,15 +73,17 @@ func listed(t *testing.T, schema any, path ...string) []string {
 	}
 	var values []string
 	for _, line := range strings.Split(schema.(map[string]any)["description"].(string), "\n") {
-		if value, _, ok := strings.Cut(strings.TrimPrefix(line, "- "), ":"); ok && strings.HasPrefix(line, "- ") {
-			values = append(values, value)
+		if rest, ok := strings.CutPrefix(line, "- "); ok {
+			if value, _, ok := strings.Cut(rest, ":"); ok {
+				values = append(values, value)
+			}
 		}
 	}
 	slices.Sort(values)
 	return values
 }
 
-func TestTheErrorDescriptionsListTheGatewaysValues(t *testing.T) {
+func TestTheErrorDescriptionsListEveryValue(t *testing.T) {
 	failure := []string{ErrorEnvelopeName, "properties", "error", "properties"}
 	types := []string{apidef.ErrorInvalidRequest, apidef.ErrorAuthentication, apidef.ErrorPermission, apidef.ErrorConflict, apidef.ErrorRateLimit, apidef.ErrorOperation, apidef.ErrorPlatform}
 	codes := []string{apidef.FieldRequired, apidef.FieldUnknown, apidef.FieldInvalid}

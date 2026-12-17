@@ -25,7 +25,7 @@ components:
             type:
               type: string
               description: |-
-                What kind of failure it is. More kinds may be added; treat one not listed here as operation.
+                What kind of failure it is. More kinds may be added; treat a missing or unlisted kind as operation.
 
                 - invalid_request: a request the caller can correct.
                 - authentication: the caller is not authenticated.
@@ -48,7 +48,7 @@ components:
                   code:
                     type: string
                     description: |-
-                      What is wrong with the value. More codes may be added; treat one not listed here as invalid.
+                      What is wrong with the value. More codes may be added; treat an unlisted code as invalid.
 
                       - required: the value is missing.
                       - unknown: the value names a field or parameter the operation does not have.
