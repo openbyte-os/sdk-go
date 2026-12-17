@@ -53,6 +53,8 @@ func TestThePlatformModelsRefuseWhatTheWireNeverHolds(t *testing.T) {
 		"a trace of null":                   {MetaName, `{"trace_id":null}`, "body/trace_id:"},
 		"a page's trace of null":            {PageMetaName, `{"has_more":false,"next_cursor":null,"trace_id":null}`, "body/trace_id:"},
 		"a field error without its message": {ErrorEnvelopeName, `{"error":{"code":"validation_failed","errors":[{"param":"body.a","code":"required"}]},"meta":{}}`, "body/error/errors/0: lacks the required field message"},
+		"a field error without its param":   {ErrorEnvelopeName, `{"error":{"code":"validation_failed","errors":[{"code":"required","message":"m"}]},"meta":{}}`, "body/error/errors/0: lacks the required field param"},
+		"a field error without its code":    {ErrorEnvelopeName, `{"error":{"code":"validation_failed","errors":[{"param":"body.a","message":"m"}]},"meta":{}}`, "body/error/errors/0: lacks the required field code"},
 		"an error field of no one's":        {ErrorEnvelopeName, `{"error":{"code":"x","detail":"internal"},"meta":{}}`, "body/error: detail is not a field of the object"},
 	} {
 		t.Run(name, func(t *testing.T) {
