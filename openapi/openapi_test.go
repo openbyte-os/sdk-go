@@ -162,8 +162,8 @@ func TestCheckRefusesWhatTheGatewayCannotRead(t *testing.T) {
 		"a 4xx without the error envelope":         {"      content:\n        application/json:\n          schema: {$ref: \"#/components/schemas/ErrorEnvelope\"}\n", "", "#/components/responses/NotFound/content: an error response's content is the platform's error envelope", true},
 		"a 4xx with a payload":                     {"schema: {$ref: \"#/components/schemas/ErrorEnvelope\"}", "schema: {$ref: \"#/components/schemas/Thing\"}", "an error response's content is the platform's error envelope", true},
 		"an unknown keyword":                       {"        size: {type: integer, minimum: 1}\n", "        size: {type: integer, minimum: 1, allOf: [{type: integer}]}\n", "allOf is not supported here", false},
-		"a platform model rewritten":               {"    Meta:\n      type: object\n", "    Meta:\n      type: object\n      properties: {trace_id: {type: string}}\n", "#/components/schemas/Meta: is the platform's Meta; write it as platform.yaml does", false},
-		"no Meta for the envelope":                 {"    Meta:\n      type: object\n      description: The platform's details of a call, which the gateway writes.\n", "", "names Meta, which the document does not hold", false},
+		"a platform model rewritten":               {"    Meta:\n      type: object\n", "    Meta:\n      type: object\n      required: [trace_id]\n", "#/components/schemas/Meta: is the platform's Meta; write it as platform.yaml does", false},
+		"no Meta for the envelope":                 {"    Meta:\n      type: object\n      description: The platform's details of a call, which the gateway writes.\n      properties:\n        trace_id: {type: string, description: The ID of the call's trace.}\n", "", "names Meta, which the document does not hold", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if !strings.Contains(servedThings, c.old) {

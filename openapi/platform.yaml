@@ -3,10 +3,12 @@ components:
     Meta:
       type: object
       description: The platform's details of a call, which the gateway writes.
+      properties:
+        trace_id: {type: string, description: The ID of the call's trace.}
     PageMeta:
       type: object
       description: Where a page sits in the list it is from.
-      required: [has_more]
+      required: [has_more, next_cursor]
       properties:
         has_more: {type: boolean, description: Whether a page follows this one.}
         next_cursor: {type: [string, "null"], description: "The cursor to the next page, null on the last."}
@@ -20,5 +22,5 @@ components:
           required: [code]
           properties:
             code: {type: string, description: "Which failure it is: one of the operation's error codes."}
-            message: {type: string, description: Detail for a person to read.}
+            message: {type: string, description: "The description the operation's spec gives the code."}
         meta: {$ref: "#/components/schemas/Meta"}
