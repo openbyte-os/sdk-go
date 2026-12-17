@@ -25,7 +25,7 @@ func TestThePlatformModelsDescribeTheWire(t *testing.T) {
 	for name, c := range map[string]struct{ model, body string }{
 		"an answer's meta from the gateway": {MetaName, `{"trace_id":"trace-1"}`},
 		"an answer's meta from an app":      {MetaName, `{}`},
-		"a page with more":                  {PageMetaName, `{"has_more":true,"next_cursor":"c2"}`},
+		"a page with more":                  {PageMetaName, `{"has_more":true,"next_cursor":"c2","trace_id":"trace-1"}`},
 		"the last page":                     {PageMetaName, `{"has_more":false,"next_cursor":null}`},
 		"a failure":                         {ErrorEnvelopeName, `{"error":{"code":"not_found","message":"No thing has the ID."},"meta":{"trace_id":"trace-1"}}`},
 	} {

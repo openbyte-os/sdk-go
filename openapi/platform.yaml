@@ -12,6 +12,7 @@ components:
       properties:
         has_more: {type: boolean, description: Whether a page follows this one.}
         next_cursor: {type: [string, "null"], description: "The cursor to the next page, null on the last."}
+        trace_id: {type: string, description: The ID of the call's trace.}
     ErrorEnvelope:
       type: object
       description: The body of a failed call.
