@@ -24,16 +24,16 @@ components:
           properties:
             type:
               type: string
-              enum: [invalid_request, authentication, permission, conflict, rate_limit, operation, platform]
-              description: What kind of failure it is.
-              x-enum-descriptions:
-                invalid_request: A request the caller can correct.
-                authentication: The caller is not authenticated.
-                permission: The caller may not make this call.
-                conflict: A request that clashes with another using the same idempotency key.
-                rate_limit: Too many calls; try again later.
-                operation: "A code the operation declares: the request was valid and the operation refused it."
-                platform: A failure of the platform or the app behind it.
+              description: |-
+                What kind of failure it is. More kinds may be added; treat one not listed here as operation.
+
+                - invalid_request: a request the caller can correct.
+                - authentication: the caller is not authenticated.
+                - permission: the caller may not make this call.
+                - conflict: a request that clashes with another using the same idempotency key.
+                - rate_limit: too many calls; try again later.
+                - operation: a code the operation declares; the request was valid and the operation refused it.
+                - platform: a failure of the platform or the app behind it.
             code: {type: string, description: "Which failure it is: one of the operation's error codes, or one of the platform's own, such as validation_failed."}
             message: {type: string, description: "What the code means: the operation's description of a code it declares, or the platform's text for one of its own."}
             param: {type: string, description: "Where the first request value at fault is, such as body.email or query.limit."}
@@ -45,7 +45,14 @@ components:
                 required: [param, code, message]
                 properties:
                   param: {type: string, description: "Where the value is, such as body.email or query.limit."}
-                  code: {type: string, enum: [required, unknown, invalid], description: "What is wrong: the value is missing, names a field or parameter the operation does not have, or does not meet the contract."}
+                  code:
+                    type: string
+                    description: |-
+                      What is wrong with the value. More codes may be added; treat one not listed here as invalid.
+
+                      - required: the value is missing.
+                      - unknown: the value names a field or parameter the operation does not have.
+                      - invalid: the value does not meet the contract.
                   message: {type: string, description: What is wrong with the value.}
             doc_url: {type: string, description: Where the code is documented.}
         meta: {$ref: "#/components/schemas/Meta"}
