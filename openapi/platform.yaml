@@ -23,5 +23,5 @@ components:
           required: [code]
           properties:
             code: {type: string, description: "Which failure it is: one of the operation's error codes."}
-            message: {type: string, description: "The description the operation's spec gives the code."}
+            message: {type: string, description: "What the error code means, as the operation documents it."}
         meta: {$ref: "#/components/schemas/Meta"}
