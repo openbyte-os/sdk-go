@@ -4,7 +4,7 @@ components:
       type: object
       description: The platform's details of a call, which the gateway writes.
       properties:
-        trace_id: {type: string, description: The ID of the call's trace.}
+        trace_id: {type: string, description: "The ID of the call's trace. The gateway writes it; an app leaves it out."}
     PageMeta:
       type: object
       description: Where a page sits in the list it is from.
@@ -12,7 +12,7 @@ components:
       properties:
         has_more: {type: boolean, description: Whether a page follows this one.}
         next_cursor: {type: [string, "null"], description: "The cursor to the next page, null on the last."}
-        trace_id: {type: string, description: The ID of the call's trace.}
+        trace_id: {type: string, description: "The ID of the call's trace. The gateway writes it; an app leaves it out."}
     ErrorEnvelope:
       type: object
       description: The body of a failed call.
@@ -22,6 +22,22 @@ components:
           type: object
           required: [code]
           properties:
-            code: {type: string, description: "Which failure it is: one of the operation's error codes."}
-            message: {type: string, description: "What the error code means, as the operation documents it."}
+            type:
+              type: string
+              enum: [invalid_request, authentication, permission, conflict, rate_limit, operation, platform]
+              description: "What kind of failure it is: operation for a code the operation declares, otherwise the kind of the platform's own code."
+            code: {type: string, description: "Which failure it is: one of the operation's error codes, or one of the platform's own, such as validation_failed."}
+            message: {type: string, description: "What the code means: the operation's description of a code it declares, or the platform's text for one of its own."}
+            param: {type: string, description: "Where the first request value at fault is, such as body.email or query.limit."}
+            errors:
+              type: array
+              description: The request values at fault, for validation_failed.
+              items:
+                type: object
+                required: [param, code, message]
+                properties:
+                  param: {type: string, description: "Where the value is, such as body.email or query.limit."}
+                  code: {type: string, enum: [required, unknown, invalid], description: "What is wrong: the value is missing, is not one the operation takes, or does not meet the contract."}
+                  message: {type: string, description: What is wrong with the value.}
+            doc_url: {type: string, description: Where the code is documented.}
         meta: {$ref: "#/components/schemas/Meta"}
