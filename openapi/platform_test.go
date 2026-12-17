@@ -29,7 +29,7 @@ func TestThePlatformModelsDescribeTheWire(t *testing.T) {
 		"the last page":                     {PageMetaName, `{"has_more":false,"next_cursor":null}`},
 		"an app's failure":                  {ErrorEnvelopeName, `{"error":{"code":"offer_expired","message":"The offer has expired."},"meta":{}}`},
 		"a failure of a declared code":      {ErrorEnvelopeName, `{"error":{"type":"operation","code":"offer_expired","message":"The offer has expired."},"meta":{"trace_id":"trace-1"}}`},
-		"a failure of the request's fields": {ErrorEnvelopeName, `{"error":{"type":"invalid_request","code":"validation_failed","message":"The request is not valid.","param":"body.email","errors":[{"param":"body.email","code":"required","message":"is required"},{"param":"query.size","code":"unknown","message":"is not a parameter of this operation"}]},"meta":{"trace_id":"trace-1"}}`},
+		"a failure of the request's values": {ErrorEnvelopeName, `{"error":{"type":"invalid_request","code":"validation_failed","message":"The request is not valid.","param":"body.email","errors":[{"param":"body.email","code":"required","message":"is required"},{"param":"query.size","code":"unknown","message":"is not a parameter of this operation"}]},"meta":{"trace_id":"trace-1"}}`},
 		"a platform failure with its docs":  {ErrorEnvelopeName, `{"error":{"type":"platform","code":"upstream_error","message":"The request could not be completed.","doc_url":"https://docs.example/errors/upstream_error"},"meta":{"trace_id":"trace-1"}}`},
 	} {
 		t.Run(name, func(t *testing.T) {
