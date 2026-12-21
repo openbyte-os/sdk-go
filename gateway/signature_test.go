@@ -102,6 +102,31 @@ func TestVerifyRequestRejectsAnythingElse(t *testing.T) {
 	}
 }
 
+func TestVerifyRequestCallerShape(t *testing.T) {
+	now := time.Unix(1_800_000_000, 0)
+	body := `{"id":"1"}`
+	for caller, ok := range map[string]bool{
+		"ch/kb":          true,
+		"acme":           false,
+		"acme/":          false,
+		"/billing":       false,
+		"acme/billing/x": false,
+	} {
+		r := httptest.NewRequest(http.MethodPost, "/_kxop/get", strings.NewReader(body))
+		r.Header.Set(transport.RequestWorkspaceID, "ws-1")
+		r.Header.Set(transport.RequestCallerApp, caller)
+		r.Header.Set(transport.RequestTraceID, "trace-1")
+		SignRequest(r, []byte(body), testKey, now)
+		got, err := VerifyRequest(r, []byte(body), testKey, now)
+		if ok && (err != nil || got.App.String() != caller) {
+			t.Errorf("%q: caller %+v, err %v; want accepted", caller, got, err)
+		}
+		if !ok && !errors.Is(err, ErrUnsigned) {
+			t.Errorf("%q: err %v; want ErrUnsigned", caller, err)
+		}
+	}
+}
+
 // Keep in sync with Rubix's TestGatewayRequestSignatureVector and TestGatewayRequestSignatureVectorWithDefinition.
 func TestSignRequestMatchesRubixVectors(t *testing.T) {
 	for definition, want := range map[string]string{

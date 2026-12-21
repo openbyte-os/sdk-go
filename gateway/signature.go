@@ -59,7 +59,8 @@ func VerifyRequest(r *http.Request, body []byte, keys string, now time.Time) (Ca
 	}
 	workspace := r.Header.Get(transport.RequestWorkspaceID)
 	caller := app.IDFromString(r.Header.Get(transport.RequestCallerApp))
-	if !validSegment(workspace) || app.ValidateVendorID(caller.VendorID) != nil || app.ValidateID(caller.AppID) != nil || caller.String() != r.Header.Get(transport.RequestCallerApp) {
+	// The signature binds the caller; registered IDs can be shorter than ValidateID allows.
+	if !validSegment(workspace) || !validSegment(caller.VendorID) || !validSegment(caller.AppID) || caller.String() != r.Header.Get(transport.RequestCallerApp) {
 		return Caller{}, ErrUnsigned
 	}
 	message := signedMessage(r, body, parts[1])
