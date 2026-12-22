@@ -80,7 +80,7 @@ func CreateID(input string) string {
 	return output
 }
 
-var validateIDRegex = regexp.MustCompile("^[a-z0-9][a-z0-9\\-]+[a-z0-9]$")
+var validateIDRegex = regexp.MustCompile("^[a-z0-9][a-z0-9\\-]*[a-z0-9]$")
 
 // ValidateID verifies an ID is a valid string
 func ValidateID(input string) error {

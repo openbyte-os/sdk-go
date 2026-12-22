@@ -121,7 +121,7 @@ func TestGlobalAppID_Validate(t *testing.T) {
 		{"two-character vendor", GlobalAppID{VendorID: "xy", AppID: "my-app"}, false, false},
 		{"digit in short vendor", GlobalAppID{VendorID: "a2", AppID: "my-app"}, false, false},
 		{"slash in vendor", GlobalAppID{VendorID: "a/b", AppID: "my-app"}, false, true},
-		{"2-char app", GlobalAppID{VendorID: "my-vendor", AppID: "ch"}, false, true},
+		{"2-char app", GlobalAppID{VendorID: "my-vendor", AppID: "ch"}, false, false},
 	}
 
 	for _, tt := range tests {
@@ -282,12 +282,14 @@ func TestValidateID(t *testing.T) {
 		{"invalid start hyphen", "-abc", true},
 		{"invalid end hyphen", "abc-", true},
 		{"invalid single char", "a", true},
-		{"invalid two chars", "ab", true},
 		{"invalid empty", "", true},
 		{"invalid spaces", "a b c", true},
 		{"invalid special chars", "a@b", true},
 		{"invalid underscore", "a_b", true},
-		{"valid min length three", "a-b", false},
+		{"valid min length two", "ab", false},
+		{"valid three with hyphen", "a-b", false},
+		{"invalid two chars start hyphen", "-a", true},
+		{"invalid two chars end hyphen", "a-", true},
 		{"valid long id", "abcdefghijklmnop-1234567890", false},
 	}
 
